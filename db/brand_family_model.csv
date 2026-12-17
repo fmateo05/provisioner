@@ -1,6 +1,4 @@
 brand,family,model
-2n,ip,ipsolo
-2n,ip,ipstyle
 aastra,4xxx,480i
 aastra,67xx,673x
 aastra,67xx,675x
@@ -61,6 +59,7 @@ fanvil,v,v62-pro
 fanvil,v,v63
 fanvil,v,v64
 fanvil,v,v65
+fanvil,v,v66-pro
 fanvil,v,v67
 fanvil,w6xx,w611w
 fanvil,x1x,x1s
