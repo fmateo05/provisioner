@@ -1,3 +1,26 @@
+## Reprise 5.4 + Provisioner vs. Legacy Kazoo 4.3
+
+| Capability | Legacy Kazoo 4.3 Deployment | Reprise 5.4 +   Provisioner |
+| :--- | :--- | :--- |
+| **Core & Runtime** | Outdated Kazoo 4.3 codebase relying on legacy dependencies with no active upstream roadmap. | **Reprise 5.4 on Erlang/OTP 28** — actively maintained, modern, and open-source. |
+| **FreeSWITCH Media Transport** | Tied to legacy `mod_kazoo` or waiting on closed-source commercial modules (`mod_com_kazoo`). | **Open `mod_reprise` transport** on FreeSWITCH v1.11.5 (same AMQP wire contract, zero vendor lock-in). |
+| **Call Center (Queues & Agents)** | Not included or reliant on legacy/limited ACD modules without modern tooling. | **Native `callcenter` application** built in Gleam for queues and agents out of the box. |
+| **STIR/SHAKEN & Feature Codes** | No native built-in support for modern regulatory compliance. | **Built-in `stir` (STIR/SHAKEN) and `konami`** in-call feature code engine included. |
+| **Kamailio Edge Proxy** | Traditional setup coupled with external database dependencies and manual maintenance. | **Dedicated fork (`reprise-voice/kamailio`)** with in-process SQLite state (`kazoo` / `db_kazoo`). |
+| **Telemetry & Data Sovereignty** | Legacy defaults referencing upstream vendor endpoints. | **Zero external telemetry** — no default endpoints calling back to third-party servers. |
+| **Provisioning Architecture** | Fragile modules tightly coupled to Monster UI 4.2/4.3 or patched scripts. | **Decoupled via Crossbar REST API & Webhooks** — survives UI and core upgrades effortlessly. |
+| **Device Coverage** | Limited to ~4 basic brands; Cisco SPA, Fanvil, and DECT units often lack templates. | **381 production-verified models** (Cisco SPA/MPP, Fanvil, Poly, Yealink, Grandstream, Snom, DECT). |
+| **Zero-Touch Provisioning (ZTP)** | Missing or reliant on third-party hosted redirect servers. | **Self-hosted universal ZTP** via `User-Agent` detection and DHCP Option 66. |
+| **Portability & Isolation** | Often tied to monolithic bare-metal servers that are hard to clone or migrate. | **Cloud-native & lightweight** — non-root containers, LavinMQ/RabbitMQ, ideal for LXD + OVN and Nebula VPN. |
+
+### Why Choose This Stack Today?
+* **Production-Ready, Zero Waiting:** No waiting on promised closed-source releases. Get open signaling, media, **Call Center**, **STIR/SHAKEN**, and **381-model provisioning** working day one.
+* **Built to Scale Independently:** Zero telemetry, zero Monster UI lock-in, and complete freedom from proprietary hardware—runs equally well across standard cloud VPS clusters or isolated LXD/OVN environments.
+
+## --
+
+
+
 ### Kazoo Provisioner with FusionPBX Backend.
 
 With this script you connect a kazoo webhook to it and then will get connected to couchdb and parse variables with postgresql queries to be executed on fusionpbx's environment.
