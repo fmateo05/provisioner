@@ -17,6 +17,8 @@
 * **Production-Ready, Zero Waiting:** No waiting on promised closed-source releases. Get open signaling, media, **Call Center**, **STIR/SHAKEN**, and **381-model provisioning** working day one.
 * **Built to Scale Independently:** Zero telemetry, zero Monster UI lock-in, and complete freedom from proprietary hardware—runs equally well across standard cloud VPS clusters or isolated LXD/OVN environments.
 
+> **Ready to deploy?** Explore full model compatibility and hosted/self-hosted options at **[provisioner.aurus.com.do](https://provisioner.aurus.com.do)**.
+
 ## --
 
 
