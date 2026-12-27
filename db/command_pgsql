@@ -1,0 +1,15 @@
+CREATE TABLE IF NOT EXISTS public.provision_grandstream_timezones (
+    id          SERIAL PRIMARY KEY,
+    iana_key    VARCHAR(100) NOT NULL UNIQUE,
+    label       TEXT         NOT NULL,
+    gmt_offset  VARCHAR(10)  NULL,
+    tz_value    TEXT         NOT NULL,
+    is_active   BOOLEAN      NOT NULL DEFAULT TRUE,
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_gs_tz_active
+    ON public.provision_grandstream_timezones (is_active);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_v_domain_settings_dom_cat_sub
+    ON public.v_domain_settings (domain_uuid, domain_setting_category, domain_setting_subcategory);
