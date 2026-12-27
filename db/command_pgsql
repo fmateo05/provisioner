@@ -1,3 +1,17 @@
+CREATE TABLE IF NOT EXISTS public.provision_yealink_languages (
+    id          SERIAL PRIMARY KEY,
+    lang_key    VARCHAR(32)  NOT NULL UNIQUE,
+    label       TEXT         NOT NULL,
+    yl_lang     VARCHAR(32)  NOT NULL,
+    lang_code   VARCHAR(16)  NOT NULL,
+    fusion_tag  VARCHAR(16)  NOT NULL,
+    is_active   BOOLEAN      NOT NULL DEFAULT TRUE,
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_yl_lang_active
+    ON public.provision_yealink_languages (is_active);
+
 CREATE TABLE IF NOT EXISTS public.provision_grandstream_timezones (
     id          SERIAL PRIMARY KEY,
     iana_key    VARCHAR(100) NOT NULL UNIQUE,
