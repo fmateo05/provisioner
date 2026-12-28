@@ -20,6 +20,301 @@ return $result_user['presence_id'];
 //file_put_contents("/var/www/html/webhook-data.log",print_r($json,true), FILE_APPEND);
 }
 
+function seed_yealink_languages($conn_pg, array $map): void {
+    $sql = "INSERT INTO public.provision_yealink_languages (
+                lang_key, label, yl_lang, lang_code, fusion_tag
+            ) VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (lang_key) DO UPDATE
+            SET label      = EXCLUDED.label,
+                yl_lang    = EXCLUDED.yl_lang,
+                lang_code  = EXCLUDED.lang_code,
+                fusion_tag = EXCLUDED.fusion_tag,
+                updated_at = NOW();";
+
+    foreach ($map as $lang_key => $row) {
+        pg_query_params($conn_pg, $sql, [
+            strtolower(str_replace('_', '-', trim($lang_key))),
+            $row['label'],
+            $row['yl_lang'],
+            $row['lang_code'],
+            $row['fusion_tag'],
+        ]);
+    }
+}
+
+function resolve_yealink_language_from_db($conn_pg, array $account_doc, array $fallback_map): array {
+    $candidates = [
+        $account_doc['language'] ?? null,
+        $account_doc['ui_language'] ?? null,
+        $account_doc['prefs']['language'] ?? null,
+    ];
+
+    $key = 'auto';
+    foreach ($candidates as $candidate) {
+        if (is_string($candidate) && trim($candidate) !== '') {
+            $key = strtolower(str_replace('_', '-', trim($candidate)));
+            break;
+        }
+    }
+
+    if ($conn_pg) {
+        $sql = "SELECT lang_key, label, yl_lang, lang_code, fusion_tag
+                FROM public.provision_yealink_languages
+                WHERE lang_key = $1 AND is_active = TRUE
+                LIMIT 1;";
+        $res = @pg_query_params($conn_pg, $sql, [$key]);
+        if ($res && pg_num_rows($res) > 0) {
+            return pg_fetch_assoc($res);
+        }
+    }
+
+    return $fallback_map[$key] ?? $fallback_map['auto'];
+}
+
+function resolve_grandstream_language_from_db($conn_pg, array $account_doc, array $fallback_map): array {
+    $candidates = [
+        $account_doc['language'] ?? null,
+        $account_doc['ui_language'] ?? null,
+        $account_doc['prefs']['language'] ?? null,
+    ];
+
+    $key = 'auto';
+    foreach ($candidates as $candidate) {
+        if (is_string($candidate) && trim($candidate) !== '') {
+            $key = strtolower(str_replace('_', '-', trim($candidate)));
+            break;
+        }
+    }
+
+    if ($conn_pg) {
+        $sql = "SELECT lang_key, label, lang_code, sip_lang, fusion_tag
+                FROM public.provision_grandstream_languages
+                WHERE lang_key = $1 AND is_active = TRUE
+                LIMIT 1;";
+        $res = @pg_query_params($conn_pg, $sql, [$key]);
+        if ($res && pg_num_rows($res) > 0) {
+            return pg_fetch_assoc($res);
+        }
+    }
+
+    return $fallback_map[$key] ?? $fallback_map['auto'];
+}
+
+function seed_grandstream_languages($conn_pg, array $map): void {
+    $sql = "INSERT INTO public.provision_grandstream_languages (
+                lang_key, label, lang_code, sip_lang, fusion_tag
+            ) VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (lang_key) DO UPDATE
+            SET label      = EXCLUDED.label,
+                lang_code  = EXCLUDED.lang_code,
+                sip_lang   = EXCLUDED.sip_lang,
+                fusion_tag = EXCLUDED.fusion_tag,
+                updated_at = NOW();";
+
+    foreach ($map as $lang_key => $row) {
+        pg_query_params($conn_pg, $sql, [
+            strtolower(str_replace('_', '-', trim($lang_key))),
+            $row['label'],
+            $row['lang_code'],
+            $row['sip_lang'],
+            $row['fusion_tag'],
+        ]);
+    }
+}
+
+function resolve_yealink_tz_from_db($conn_pg, ?string $account_tz, array $fallback_map): array {
+    $key = strtolower(str_replace('-', '_', trim((string)$account_tz)));
+    if ($key === '') {
+        $key = 'auto';
+    }
+
+    if ($conn_pg) {
+        $sql = "SELECT tz_offset, tz_name, dst_enable, dst_type
+                FROM public.provision_yealink_timezones
+                WHERE iana_key = $1 AND is_active = TRUE
+                LIMIT 1;";
+        $res = @pg_query_params($conn_pg, $sql, [$key]);
+        if ($res && pg_num_rows($res) > 0) {
+            return pg_fetch_assoc($res);
+        }
+    }
+
+    return $fallback_map[$key] ?? $fallback_map['auto'];
+}
+
+
+function seed_yealink_timezones($conn_pg, array $map): void {
+    $sql = "INSERT INTO public.provision_yealink_timezones (
+                iana_key, label, tz_offset, tz_name, dst_enable, dst_type
+            ) VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (iana_key) DO UPDATE
+            SET label      = EXCLUDED.label,
+                tz_offset  = EXCLUDED.tz_offset,
+                tz_name    = EXCLUDED.tz_name,
+                dst_enable = EXCLUDED.dst_enable,
+                dst_type   = EXCLUDED.dst_type,
+                updated_at = NOW();";
+
+    foreach ($map as $iana_key => $row) {
+        pg_query_params($conn_pg, $sql, [
+            strtolower(str_replace('-', '_', trim($iana_key))),
+            $row['label'],
+            $row['tz_offset'],
+            $row['tz_name'],
+            $row['dst_enable'],
+            $row['dst_type'],
+        ]);
+    }
+}
+
+function resolve_account_timezone(array $account_doc, string $fallback = 'America/Santo_Domingo'): string {
+    $raw = trim((string)($account_doc['timezone'] ?? ''));
+    if ($raw === '') {
+        return $fallback;
+    }
+
+    try {
+        new DateTimeZone($raw);
+        return $raw;
+    } catch (Exception $e) {
+        return $fallback;
+    }
+}
+
+function upsert_domain_timezone($conn_pg, string $domain_uuid, string $timezone): void {
+    $category    = 'domain';
+    $subcategory = 'time_zone';
+    $name        = 'name';
+
+    $sql_check = "SELECT domain_setting_uuid
+                  FROM public.v_domain_settings
+                  WHERE domain_uuid = $1
+                    AND domain_setting_category = $2
+                    AND domain_setting_subcategory = $3
+                  LIMIT 1;";
+    $res = safe_sql_exec($conn_pg, $sql_check, [$domain_uuid, $category, $subcategory]);
+
+    if ($res && pg_num_rows($res) > 0) {
+        $sql_upd = "UPDATE public.v_domain_settings
+                    SET domain_setting_value = $1,
+                        domain_setting_enabled = true
+                    WHERE domain_uuid = $2
+                      AND domain_setting_category = $3
+                      AND domain_setting_subcategory = $4;";
+        safe_sql_exec($conn_pg, $sql_upd, [$timezone, $domain_uuid, $category, $subcategory]);
+        return;
+    }
+
+    $sql_ins = "INSERT INTO public.v_domain_settings (
+                    domain_uuid,
+                    domain_setting_uuid,
+                    domain_setting_category,
+                    domain_setting_subcategory,
+                    domain_setting_name,
+                    domain_setting_value,
+                    domain_setting_order,
+                    domain_setting_enabled,
+                    domain_setting_description
+                ) VALUES ($1, $2, $3, $4, $5, $6, 0, true, 'synced from kazoo account webhook');";
+    safe_sql_exec($conn_pg, $sql_ins, [
+        $domain_uuid,
+        new_uuid(),
+        $category,
+        $subcategory,
+        $name,
+        $timezone,
+    ]);
+}
+function resolve_grandstream_tz_from_db($conn_pg, ?string $account_tz, array $fallback_map): string {
+    static $cache = [];
+
+    $key = strtolower(trim((string)$account_tz));
+    if ($key === '') {
+        $key = 'auto';
+    }
+
+    if (isset($cache[$key])) {
+        return $cache[$key];
+    }
+
+    if ($conn_pg) {
+        $sql = "SELECT tz_value
+                FROM public.provision_grandstream_timezones
+                WHERE iana_key = $1 AND is_active = TRUE
+                LIMIT 1;";
+        $res = @pg_query_params($conn_pg, $sql, [$key]);
+        if ($res && pg_num_rows($res) > 0) {
+            $row = pg_fetch_assoc($res);
+            if (!empty($row['tz_value'])) {
+                return $cache[$key] = (string)$row['tz_value'];
+            }
+        }
+    }
+
+    if (isset($fallback_map[$key]['tz_value'])) {
+        return $cache[$key] = (string)$fallback_map[$key]['tz_value'];
+    }
+
+    return $cache[$key] = 'auto';
+}
+
+
+function upsert_domain_setting_value(
+    $conn_pg,
+    string $domain_uuid,
+    string $category,
+    string $subcategory,
+    string $name,
+    string $setting_value,
+    string $type = 'text',
+    string $description = 'synced from kazoo account webhook'
+): void {
+    // 1. Intentar actualizar si ya existe el setting del dominio
+    $sql_upd = "UPDATE public.v_domain_settings
+                SET domain_setting_value = $1,
+                    domain_setting_name = $2,
+                    domain_setting_type = $3,
+                    domain_setting_enabled = true
+                WHERE domain_uuid = $4
+                  AND domain_setting_category = $5
+                  AND domain_setting_subcategory = $6;";
+
+    $res_upd = safe_sql_exec($conn_pg, $sql_upd, [
+        $setting_value,
+        $name,
+        $type,
+        $domain_uuid,
+        $category,
+        $subcategory,
+    ]);
+
+    if ($res_upd && pg_affected_rows($res_upd) > 0) {
+        return;
+    }
+
+    // 2. Si no existía, insertar la fila nueva
+    $sql_ins = "INSERT INTO public.v_domain_settings (
+                    domain_uuid,
+                    domain_setting_uuid,
+                    domain_setting_category,
+                    domain_setting_subcategory,
+                    domain_setting_name,
+                    domain_setting_value,
+                    domain_setting_order,
+                    domain_setting_enabled,
+                    domain_setting_description
+                ) VALUES ($1, $2, $3, $4, $5, $6, 0, true, $7);";
+
+    safe_sql_exec($conn_pg, $sql_ins, [
+        $domain_uuid,
+        new_uuid(),
+        $category,
+        $subcategory,
+        $name,
+        $setting_value,
+        $description,
+    ]);
+}
 
 
 function provisioner($wh_action,$wh_type,$account_id,$device_id,$row_doc) {
@@ -67,6 +362,487 @@ $request_data_device  = $row_doc;
 $other_uuid = trim(file_get_contents('/proc/sys/kernel/random/uuid'));
 
 
+$yealink_languages = [
+    'auto' => [
+        'label'      => 'Automatic / Default',
+        'yl_lang'    => 'English',
+        'lang_code'  => 'en',
+        'fusion_tag' => 'en-us',
+    ],
+    'en-us' => [
+        'label'      => 'English (US)',
+        'yl_lang'    => 'English',
+        'lang_code'  => 'en',
+        'fusion_tag' => 'en-us',
+    ],
+    'es-do' => [
+        'label'      => 'Spanish (Dominican Republic)',
+        'yl_lang'    => 'Spanish',
+        'lang_code'  => 'es',
+        'fusion_tag' => 'es-do',
+    ],
+    'es-es' => [
+        'label'      => 'Spanish (Spain)',
+        'yl_lang'    => 'Spanish',
+        'lang_code'  => 'es',
+        'fusion_tag' => 'es-es',
+    ],
+    'es-mx' => [
+        'label'      => 'Spanish (Mexico)',
+        'yl_lang'    => 'Spanish',
+        'lang_code'  => 'es',
+        'fusion_tag' => 'es-mx',
+    ],
+    'fr-fr' => [
+        'label'      => 'French (France)',
+        'yl_lang'    => 'French',
+        'lang_code'  => 'fr',
+        'fusion_tag' => 'fr-fr',
+    ],
+    'pt-br' => [
+        'label'      => 'Portuguese (Brazil)',
+        'yl_lang'    => 'Portuguese',
+        'lang_code'  => 'pt',
+        'fusion_tag' => 'pt-br',
+    ],
+];
+
+$grandstream_languages = [
+    'auto' => [
+        'label'      => 'Automatic / Default',
+        'lang_code'  => 'auto',
+        'sip_lang'   => 'English',
+        'fusion_tag' => 'en-us',
+    ],
+    'en-us' => [
+        'label'      => 'English (US)',
+        'lang_code'  => 'en',
+        'sip_lang'   => 'English',
+        'fusion_tag' => 'en-us',
+    ],
+    'es-do' => [
+        'label'      => 'Spanish (Dominican Republic)',
+        'lang_code'  => 'es',
+        'sip_lang'   => 'Spanish',
+        'fusion_tag' => 'es-do',
+    ],
+    'es-es' => [
+        'label'      => 'Spanish (Spain)',
+        'lang_code'  => 'es',
+        'sip_lang'   => 'Spanish',
+        'fusion_tag' => 'es-es',
+    ],
+    'es-mx' => [
+        'label'      => 'Spanish (Mexico)',
+        'lang_code'  => 'es',
+        'sip_lang'   => 'Spanish',
+        'fusion_tag' => 'es-mx',
+    ],
+    'fr-fr' => [
+        'label'      => 'French (France)',
+        'lang_code'  => 'fr',
+        'sip_lang'   => 'French',
+        'fusion_tag' => 'fr-fr',
+    ],
+    'pt-br' => [
+        'label'      => 'Portuguese (Brazil)',
+        'lang_code'  => 'pt',
+        'sip_lang'   => 'Portuguese',
+        'fusion_tag' => 'pt-br',
+    ],
+];
+
+
+$yealink_timezones = [
+    'auto' => [
+        'label'        => 'Automatic (NTP / DHCP)',
+        'tz_offset'    => '0',
+        'tz_name'      => 'UTC',
+        'dst_enable'   => '0',
+        'dst_type'     => '0',
+    ],
+    'america/santo_domingo' => [
+        'label'        => 'Atlantic Standard Time (Republica Dominicana)',
+        'tz_offset'    => '-4',
+        'tz_name'      => 'AST',
+        'dst_enable'   => '0',
+        'dst_type'     => '0',
+    ],
+    'america/puerto_rico' => [
+        'label'        => 'Atlantic Standard Time',
+        'tz_offset'    => '-4',
+        'tz_name'      => 'AST',
+        'dst_enable'   => '0',
+        'dst_type'     => '0',
+    ],
+    'america/new_york' => [
+        'label'        => 'Eastern Time (US & Canada)',
+        'tz_offset'    => '-5',
+        'tz_name'      => 'EST5EDT',
+        'dst_enable'   => '1',
+        'dst_type'     => '1',
+    ],
+    'america/chicago' => [
+        'label'        => 'Central Time (US & Canada)',
+        'tz_offset'    => '-6',
+        'tz_name'      => 'CST6CDT',
+        'dst_enable'   => '1',
+        'dst_type'     => '1',
+    ],
+    'america/denver' => [
+        'label'        => 'Mountain Time (US & Canada)',
+        'tz_offset'    => '-7',
+        'tz_name'      => 'MST7MDT',
+        'dst_enable'   => '1',
+        'dst_type'     => '1',
+    ],
+    'america/phoenix' => [
+        'label'        => 'Mountain Time (Arizona, no DST)',
+        'tz_offset'    => '-7',
+        'tz_name'      => 'MST',
+        'dst_enable'   => '0',
+        'dst_type'     => '0',
+    ],
+    'america/los_angeles' => [
+        'label'        => 'Pacific Time (US & Canada)',
+        'tz_offset'    => '-8',
+        'tz_name'      => 'PST8PDT',
+        'dst_enable'   => '1',
+        'dst_type'     => '1',
+    ],
+    'europe/london' => [
+        'label'        => 'GMT / BST (London)',
+        'tz_offset'    => '0',
+        'tz_name'      => 'GMT0BST',
+        'dst_enable'   => '1',
+        'dst_type'     => '1',
+    ],
+    'europe/madrid' => [
+        'label'        => 'Central European Time (Madrid / Paris / Berlin)',
+        'tz_offset'    => '+1',
+        'tz_name'      => 'CET-1CEST',
+        'dst_enable'   => '1',
+        'dst_type'     => '1',
+    ],
+    'europe/athens' => [
+        'label'        => 'Eastern European Time (Athens / Helsinki)',
+        'tz_offset'    => '+2',
+        'tz_name'      => 'EET-2EEST',
+        'dst_enable'   => '1',
+        'dst_type'     => '1',
+    ],
+];
+
+$grandstream_timezones = [
+    'auto' => [
+        'label'      => 'Automatic',
+        'gmt_offset' => null,
+        'tz_value'   => 'auto',
+    ],
+    'pacific/midway' => [
+        'label'      => 'GMT-11:00 (Midway Island, Samoa)',
+        'gmt_offset' => '-11:00',
+        'tz_value'   => 'TAB+11',
+    ],
+    'pacific/honolulu' => [
+        'label'      => 'GMT-10:00 (US Hawaiian Time)',
+        'gmt_offset' => '-10:00',
+        'tz_value'   => 'HAW10',
+    ],
+    'america/anchorage' => [
+        'label'      => 'GMT-9:00 (US Alaska Time)',
+        'gmt_offset' => '-09:00',
+        'tz_value'   => 'AKST9AKDT',
+    ],
+    'america/los_angeles' => [
+        'label'      => 'GMT-8:00 (US Pacific Time, Los Angeles)',
+        'gmt_offset' => '-08:00',
+        'tz_value'   => 'PST8PDT',
+    ],
+    'america/tijuana' => [
+        'label'      => 'GMT-08:00 (Baja California)',
+        'gmt_offset' => '-08:00',
+        'tz_value'   => 'PST8PDT,M3.2.0,M11.1.0',
+    ],
+    'america/denver' => [
+        'label'      => 'GMT-07:00 (US Mountain Time, Denver)',
+        'gmt_offset' => '-07:00',
+        'tz_value'   => 'MST7MDT',
+    ],
+    'america/phoenix' => [
+        'label'      => 'GMT-07:00 (Mountain Time (Arizona, no DST))',
+        'gmt_offset' => '-07:00',
+        'tz_value'   => 'MST7',
+    ],
+    'america/chihuahua' => [
+        'label'      => 'GMT-07:00 (Chihuahua, La Paz, Mazatlan)',
+        'gmt_offset' => '-07:00',
+        'tz_value'   => 'MST7MDT,M4.1.0,M10.5.0',
+    ],
+    'america/chicago' => [
+        'label'      => 'GMT-06:00 (Central Time)',
+        'gmt_offset' => '-06:00',
+        'tz_value'   => 'CST6CDT',
+    ],
+    'america/guatemala' => [
+        'label'      => 'GMT-06:00 (Central America)',
+        'gmt_offset' => '-06:00',
+        'tz_value'   => 'CST+6',
+    ],
+    'america/mexico_city' => [
+        'label'      => 'GMT-06:00 (Guadalajara, Mexico City, Monterrey)',
+        'gmt_offset' => '-06:00',
+        'tz_value'   => 'CST6CDT,M4.1.0,M10.5.0',
+    ],
+    'america/new_york' => [
+        'label'      => 'GMT-05:00 (Eastern Time)',
+        'gmt_offset' => '-05:00',
+        'tz_value'   => 'EST5EDT',
+    ],
+    'america/santo_domingo' => [
+        'label'      => 'GMT-05:00 (Eastern Time without daylight saving)',
+        'gmt_offset' => '-05:00',
+        'tz_value'   => 'EST5',
+    ],
+    'america/caracas' => [
+        'label'      => 'GMT-04:30 (Caracas)',
+        'gmt_offset' => '-04:30',
+        'tz_value'   => 'TZf+4:30',
+    ],
+    'america/puerto_rico' => [
+        'label'      => 'GMT-04:00 (Atlantic Time)',
+        'gmt_offset' => '-04:00',
+        'tz_value'   => 'AST4ADT',
+    ],
+    'america/moncton' => [
+        'label'      => 'GMT-04:00 (Atlantic Time (New Brunswick))',
+        'gmt_offset' => '-04:00',
+        'tz_value'   => 'AST4ADT,M3.2.0,M11.1.0',
+    ],
+    'america/santiago' => [
+        'label'      => 'GMT-04:00 (Santiago, Chile)',
+        'gmt_offset' => '-04:00',
+        'tz_value'   => 'CLT4CLST,M9.1.6/24:00,M4.1.6/24:00',
+    ],
+    'america/st_johns' => [
+        'label'      => 'GMT-03:30 (Newfoundland Time)',
+        'gmt_offset' => '-03:30',
+        'tz_value'   => 'NST+3:30NDT+2:30,M3.2.0/02:00:00,M11.1.0/02:00:00',
+    ],
+    'america/godthab' => [
+        'label'      => 'GMT-03:00 (Greenland)',
+        'gmt_offset' => '-03:00',
+        'tz_value'   => 'TZK+3',
+    ],
+    'america/sao_paulo' => [
+        'label'      => 'GMT-03:00 (Brazil, Sao Paulo)',
+        'gmt_offset' => '-03:00',
+        'tz_value'   => 'BRST+3BRDT+2,M11.1.0,M2.3.0',
+    ],
+    'america/argentina/buenos_aires' => [
+        'label'      => 'GMT-02:00 (Argentina)',
+        'gmt_offset' => '-02:00',
+        'tz_value'   => 'UTC+3',
+    ],
+    'atlantic/south_georgia' => [
+        'label'      => 'GMT-02:00 (Mid-Atlantic)',
+        'gmt_offset' => '-02:00',
+        'tz_value'   => 'TZL+2',
+    ],
+    'atlantic/cape_verde' => [
+        'label'      => 'GMT-01:00 (Azores, Cape Verdi Is.)',
+        'gmt_offset' => '-01:00',
+        'tz_value'   => 'TZM+1',
+    ],
+    'atlantic/azores' => [
+        'label'      => 'GMT (Azores, Portugal)',
+        'gmt_offset' => '+00:00',
+        'tz_value'   => 'TZM+1TZN+0,M3.4.6/24:00:00,M10.4.0/1:00:00',
+    ],
+    'africa/casablanca' => [
+        'label'      => 'GMT (Edinburgh, Casablanca, Monrovia)',
+        'gmt_offset' => '+00:00',
+        'tz_value'   => 'TZN+0',
+    ],
+    'europe/london' => [
+        'label'      => 'GMT (London, Great Britain)',
+        'gmt_offset' => '+00:00',
+        'tz_value'   => 'GMT+0BST-1,M3.5.0/01:00:00,M10.5.0/02:00:00',
+    ],
+    'europe/lisbon' => [
+        'label'      => 'GMT (Lisbon, Portugal)',
+        'gmt_offset' => '+00:00',
+        'tz_value'   => 'WET-0WEST-1,M3.5.0/01:00:00,M10.5.0/02:00:00',
+    ],
+    'europe/dublin' => [
+        'label'      => 'GMT (Dublin, Ireland)',
+        'gmt_offset' => '+00:00',
+        'tz_value'   => 'GMT+0IST-1,M3.5.0/01:00:00,M10.5.0/02:00:00',
+    ],
+    'europe/madrid' => [
+        'label'      => 'GMT+01:00 (Paris, Vienna, Warsaw, Roma, Madrid, Prague, Berlin, Budapest, Amsterdam, Belgium)',
+        'gmt_offset' => '+01:00',
+        'tz_value'   => 'CET-1CEST-2,M3.5.0/02:00:00,M10.5.0/03:00:00',
+    ],
+    'africa/cairo' => [
+        'label'      => 'GMT+02:00 (Cairo, Egypt)',
+        'gmt_offset' => '+02:00',
+        'tz_value'   => 'TZP-2',
+    ],
+    'asia/jerusalem' => [
+        'label'      => 'GMT+02:00 (Israel)',
+        'gmt_offset' => '+02:00',
+        'tz_value'   => 'EET-2EEST-3,M3.4.5/02:00:00,M10.4.0/02:00:00',
+    ],
+    'europe/athens' => [
+        'label'      => 'GMT+02:00 (Helsinki, Athens, Tallinn, Bucharest)',
+        'gmt_offset' => '+02:00',
+        'tz_value'   => 'EET-2EEST-3,M3.5.0/03:00:00,M10.4.0/04:00:00',
+    ],
+    'europe/kyiv' => [
+        'label'      => 'GMT+02:00 (Kyiv, Ukraine)',
+        'gmt_offset' => '+02:00',
+        'tz_value'   => 'EET-2EEST,M3.5.0/3,M10.5.0/4',
+    ],
+    'asia/riyadh' => [
+        'label'      => 'GMT+03:00 (Kuwait, Baghdad, Istanbul, Nairobi)',
+        'gmt_offset' => '+03:00',
+        'tz_value'   => 'TZQ-3',
+    ],
+    'europe/moscow' => [
+        'label'      => 'GMT+03:00 (Moscow, Russia)',
+        'gmt_offset' => '+03:00',
+        'tz_value'   => 'MSK-3',
+    ],
+    'asia/tehran' => [
+        'label'      => 'GMT+03:00 (Tehran)',
+        'gmt_offset' => '+03:00',
+        'tz_value'   => 'IRST-3:30IRDT-4:30,M3.3.5/24:00:00,M9.3.0/24:00:00',
+    ],
+    'asia/dubai' => [
+        'label'      => 'GMT+04:00 (Abu Dhabi, Baku)',
+        'gmt_offset' => '+04:00',
+        'tz_value'   => 'TZR-4',
+    ],
+    'asia/karachi' => [
+        'label'      => 'GMT+05:00 (Islamabad, Ekaterinburg, Karachi, Tashkent)',
+        'gmt_offset' => '+05:00',
+        'tz_value'   => 'TZS-5',
+    ],
+    'asia/kolkata' => [
+        'label'      => 'GMT+05:30 (Chennai, New Delhi, Mumbai)',
+        'gmt_offset' => '+05:30',
+        'tz_value'   => 'TZT-5:30',
+    ],
+    'asia/kathmandu' => [
+        'label'      => 'GMT+05:45 (Kathmandu)',
+        'gmt_offset' => '+05:45',
+        'tz_value'   => 'TZU-5:45',
+    ],
+    'asia/dhaka' => [
+        'label'      => 'GMT+06:00 (Almaty, Astana, Dhaka, Novosibirsk)',
+        'gmt_offset' => '+06:00',
+        'tz_value'   => 'TZV-6',
+    ],
+    'asia/yangon' => [
+        'label'      => 'GMT+06:30 (Rangoon)',
+        'gmt_offset' => '+06:30',
+        'tz_value'   => 'TZW-6:30',
+    ],
+    'asia/bangkok' => [
+        'label'      => 'GMT+07:00 (Bankok, Hanoi, Krasnoyarsk)',
+        'gmt_offset' => '+07:00',
+        'tz_value'   => 'TZX-7',
+    ],
+    'asia/jakarta' => [
+        'label'      => 'GMT+07:00 (Jakarta)',
+        'gmt_offset' => '+07:00',
+        'tz_value'   => 'WIB-7',
+    ],
+    'asia/shanghai' => [
+        'label'      => 'GMT+08:00 (Beijing, Taipei, Kuala Lumpur, Irkutsk)',
+        'gmt_offset' => '+08:00',
+        'tz_value'   => 'TZY-8',
+    ],
+    'asia/singapore' => [
+        'label'      => 'GMT+08:00 (Singapore)',
+        'gmt_offset' => '+08:00',
+        'tz_value'   => 'SGT-8',
+    ],
+    'asia/ulaanbaatar' => [
+        'label'      => 'GMT+08:00 (Ulaanbaatar, Mongolia)',
+        'gmt_offset' => '+08:00',
+        'tz_value'   => 'ULAT-8',
+    ],
+    'australia/perth' => [
+        'label'      => 'GMT+08:00 (Perth)',
+        'gmt_offset' => '+08:00',
+        'tz_value'   => 'WST-8',
+    ],
+    'asia/tokyo' => [
+        'label'      => 'GMT+09:00 (Japan, Korea, Yakutsk)',
+        'gmt_offset' => '+09:00',
+        'tz_value'   => 'TZZ-9',
+    ],
+    'australia/adelaide' => [
+        'label'      => 'GMT+09:30 (Adelaide)',
+        'gmt_offset' => '+09:30',
+        'tz_value'   => 'CST-9:30CDT-10:30,M10.5.0/02:00:00,M3.5.0/03:00:00',
+    ],
+    'australia/darwin' => [
+        'label'      => 'GMT+09:30 (Darwin)',
+        'gmt_offset' => '+09:30',
+        'tz_value'   => 'CST-9:30',
+    ],
+    'pacific/guam' => [
+        'label'      => 'GMT+10:00 (Guam)',
+        'gmt_offset' => '+10:00',
+        'tz_value'   => 'TZb-10',
+    ],
+    'australia/hobart' => [
+        'label'      => 'GMT+10:00 (Hobart)',
+        'gmt_offset' => '+10:00',
+        'tz_value'   => 'EST-10EDT-11,M10.1.0/02:00:00,M4.1.0/03:00:00',
+    ],
+    'australia/sydney' => [
+        'label'      => 'GMT+10:00 (Sydney, Melbourne, Canberra)',
+        'gmt_offset' => '+10:00',
+        'tz_value'   => 'EST-10EDT-11,M10.1.0/02:00:00,M4.1.0/03:00:00',
+    ],
+    'australia/brisbane' => [
+        'label'      => 'GMT+10:00 (Brisbane)',
+        'gmt_offset' => '+10:00',
+        'tz_value'   => 'EST-10',
+    ],
+    'pacific/noumea' => [
+        'label'      => 'GMT+11:00 (Magadan, Solomon Is., New Caledonia)',
+        'gmt_offset' => '+11:00',
+        'tz_value'   => 'TZc-11',
+    ],
+    'pacific/auckland' => [
+        'label'      => 'GMT+12:00 (Auckland, Wellington)',
+        'gmt_offset' => '+12:00',
+        'tz_value'   => 'NZST-12NZDT-13,M9.4.0/02:00:00,M4.1.0/03:00:00',
+    ],
+    'pacific/fiji' => [
+        'label'      => 'GMT+12:00 (Fiji)',
+        'gmt_offset' => '+12:00',
+        'tz_value'   => 'FJT-12FJST-13,M11.2.0/02:00:00,M1.2.0/03:00:00',
+    ],
+    'pacific/tongatapu' => [
+        'label'      => 'GMT+13:00 (Nuku\'alofa)',
+        'gmt_offset' => '+13:00',
+        'tz_value'   => 'TZe-13',
+    ],
+    'customize' => [
+        'label'      => 'Self-Defined Time Zone',
+        'gmt_offset' => null,
+        'tz_value'   => 'customize',
+    ],
+    // Nota: GMT-12:00 (TAZ+12) no tiene una zona IANA canónica única equivalente en el bloque;
+    // puedes agregar una clave 'etc/gmt+12' si tu Kazoo la usa.
+];
+
 
 
 $account_couchdb_id = $account_id;
@@ -78,10 +854,10 @@ $account_uuid = preg_replace("/(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})/i", "$1-$2-$
 //$dbconn = "postgres://" . $user . ":" . $password . "@" . $host . "/" . $database . "?sslmode=require" ;
 
 // En lugar de tu variable $dbconn actual, creamos la conexión nativa:
-$host = '<fusionpbx-host>';
+$host = 'prov-fusion.lxd';
 $database = 'fusionpbx';
 $user = 'fusionpbx';
-$password = '<fusion-db-password>';
+$password = 'f55QjnP9RCdFxD7fHx5r8kBZ0';
 
 
 $dbconn = "host=$host dbname=$database user=$user password=$password sslmode=require";
@@ -156,8 +932,8 @@ $cmd_json_patch = 'curl -s -H "Content-Type: application/json" -H "X-Auth-Token:
         safe_sql_exec($conn_pg, $sql, $params);
         file_put_contents("/var/www/html/webhook-data.log",$params, FILE_APPEND);
 
-	
 
+	seed_grandstream_timezones($conn_pg, $grandstream_timezones);
 
 //	shell_exec("sudo psql -d " . '"' . $dbconn . '" -c ' . '"' . $sql . '"'  );
 
@@ -181,11 +957,96 @@ $cmd_json_patch = 'curl -s -H "Content-Type: application/json" -H "X-Auth-Token:
         ];
 
 	safe_sql_exec($conn_pg, $sql, $sql_params);
-        
-        
-
         }
-        
+
+
+
+
+	$account_timezone = resolve_account_timezone($request_data_account, 'America/Santo_Domingo');
+//upsert_domain_timezone($conn_pg, $account_uuid, $account_timezone);
+
+$account_tz = $request_data_account['timezone'] ?? 'auto';
+$tz_value   = resolve_grandstream_tz_from_db($conn_pg, $account_tz, $grandstream_timezones);
+
+// Zona horaria estándar del dominio en FusionPBX
+upsert_domain_setting_value(
+    $conn_pg,
+    $account_uuid,
+    'domain',
+    'time_zone',
+    'name',
+    $account_tz,
+    'text'
+);
+
+// Si además quieres guardar el valor POSIX/Grandstream en una subcategoría propia:
+upsert_domain_setting_value(
+    $conn_pg,
+    $account_uuid,
+    'provision',
+    'grandstream_time_zone',
+    'text',
+    $tz_value,
+    'text'
+);
+
+$yl_tz = resolve_yealink_tz_from_db($conn_pg, $request_data_account['timezone'] ?? 'auto', $yealink_timezones);
+
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'yealink_time_zone',      'text', $yl_tz['tz_offset']);
+//upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'yealink_time_zone_name', 'text', $yl_tz['tz_name']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'yealink_dst_enable',     'text', $yl_tz['dst_enable']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'yealink_dst_type',       'text', $yl_tz['dst_type']);
+
+
+
+
+// Dentro de provisioner() para cuenta (doc_created / doc_edited):
+$gs_lang = resolve_grandstream_language_from_db($conn_pg, $request_data_account, $grandstream_languages);
+
+// Setting para el provisioner / template de Grandstream
+upsert_domain_setting_value(
+    $conn_pg,
+    $account_uuid,
+    'provision',
+    'grandstream_display_language',
+    'text',
+    $gs_lang['lang_code']
+);
+
+// Si tu plantilla también usa etiqueta de idioma del dominio (opcional):
+upsert_domain_setting_value(
+    $conn_pg,
+    $account_uuid,
+    'domain',
+    'language',
+    'name',
+    $gs_lang['fusion_tag']
+);
+
+// Dentro de provisioner() para cuenta (doc_created / doc_edited):
+$yl_lang = resolve_yealink_language_from_db($conn_pg, $request_data_account, $yealink_languages);
+
+// Setting para el provisioner / template de Yealink
+upsert_domain_setting_value(
+    $conn_pg,
+    $account_uuid,
+    'provision',
+    'yealink_language_gui',
+    'text',
+    $yl_lang['yl_lang']
+);
+
+// Opcional: mantener sincronizado el tag del dominio si no lo escribió ya Grandstream
+upsert_domain_setting_value(
+    $conn_pg,
+    $account_uuid,
+    'domain',
+    'language',
+    'name',
+    $yl_lang['fusion_tag']
+);
+
+
         $res_check = safe_sql_exec($conn_pg, $sql_settings_prov_check, [$account_uuid, 'provision', 'enabled']);
 	//file_put_contents("/var/www/html/webhook-data.log",$sql_settings_check, FILE_APPEND);
 
@@ -230,7 +1091,7 @@ foreach ($settings_to_insert as $set) {
 
 	}
 
-        
+
 
 
 
@@ -244,7 +1105,7 @@ foreach ($settings_to_insert as $set) {
         safe_sql_exec($conn_pg, $sql, [$account_uuid]);
 
 	} else {
-		                echo "No action or event from webhook performed";
+	                        echo "No action or event from webhook performed";
 	        }
 
 
@@ -382,7 +1243,9 @@ foreach ($settings_to_insert as $set) {
     ];
 
     safe_sql_exec($conn_pg, $sql_insert_setting, $params);
+
 }
+
 
 
 
@@ -448,7 +1311,7 @@ foreach ($settings_to_insert as $set) {
 	        } else if(pg_num_rows($query_devices) !== 0 && pg_num_rows($query_lines) !== 0){
                 $user_id = $request_data_device['presence_id'];
 	   //    $sql = "UPDATE public.v_devices SET domain_uuid=".$account_uuid.", device_address='".$mac_address."', device_label='".$user_id ."', device_vendor='". $request_data_device['provision']['endpoint_brand'] ."', device_model='".$modelup ."', device_enabled=true, device_template='".$request_data_device['provision']['endpoint_brand'] . "/" . $modelup  ."', device_username='".$request_data_device['sip']['username']."', device_password='".$request_data_device['sip']['password']."' WHERE device_uuid='".$device_uuid ."' AND device_address='". $mac_address . "';";
-	 	 $sql = "UPDATE public.v_devices SET domain_uuid = $1 , device_address = $2, device_label = $3, device_vendor = $4, device_model = $5, device_enabled = $6, device_template = $7 , device_username = $8 , device_password = $9 WHERE device_uuid = $10  AND device_address = $11 ;";
+	 	 $sql = "UPDATE public.v_devices SET domain_uuid = $1 , device_address = $2, device_label = $3, device_vendor = $4, device_model = $5, device_enabled = $6, device_template = $7 , device_username = $8 , device_password = $9 WHERE device_uuid = $10 ;";
                  $sql_params =
                    [ $account_uuid,
                      $mac_address,
@@ -459,8 +1322,7 @@ foreach ($settings_to_insert as $set) {
                      $request_data_device['provision']['endpoint_brand'] . "/" . $modelup ,
                      $request_data_device['sip']['username'],
                      $request_data_device['sip']['password'],
-                     $device_uuid,
-                     $mac_address
+                     $device_uuid
                          ];
 
                  safe_sql_exec($conn_pg, $sql, $sql_params);
@@ -644,11 +1506,13 @@ foreach ($settings_to_insert as $set) {
                     $device_key_value_ck = '*3' . $device_key_value_ck ;
                 } else if($device_key_type_ck === 'personal parking'){
                     $user_id = $request_data_device['presence_id'];
-                    $device_key_value_ck = '*3' . $user_id ;
+//                   $device_key_value_ck = '*3' . $user_id ;
+                   $device_key_value_ck = $device_key_value_ck ;
 
                 } else if($device_key_type_ck === 'presence'){
                     $user_id = $request_data_device['presence_id'];
-                    $device_key_value_ck = $user_id ;
+//                    $device_key_value_ck = $user_id ;
+                   $device_key_value_ck = $device_key_value_ck ;
                 } else {
                     $device_key_value_ck = $device_key_value_ck ;
                 }
@@ -703,10 +1567,12 @@ foreach ($settings_to_insert as $set) {
                     $device_key_value_fk = '*3' . $device_key_value_fk ;
                 } else if ($device_key_type_fk === 'personal parking') {
                     $user_id = $request_data_device['presence_id'];
-                    $device_key_value_fk = '*3' . $user_id ;
+                   // $device_key_value_fk = '*3' . $user_id ;
+                    $device_key_value_fk =  $device_key_value_fk ;
                 } else if($device_key_type_fk === 'presence'){
                     $user_id = $request_data_device['presence_id'];
-                    $device_key_value_fk = $user_id ;
+                    //$device_key_value_fk = $user_id ;
+                    $device_key_value_fk =  $device_key_value_fk ;
                 } else {
                     $device_key_value_fk = $device_key_value_fk ;
                 }
@@ -778,7 +1644,7 @@ foreach ($settings_to_insert as $set) {
 
 
 	        } else {
-		                echo "No action or event from webhook performed";
+	                        echo "No action or event from webhook performed";
 
 	        }
 
