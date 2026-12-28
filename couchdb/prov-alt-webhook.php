@@ -20,6 +20,190 @@ return $result_user['presence_id'];
 //file_put_contents("/var/www/html/webhook-data.log",print_r($json,true), FILE_APPEND);
 }
 
+function resolve_polycom_tz_from_db($conn_pg, ?string $account_tz, array $fallback_map): array {
+    $key = strtolower(str_replace('-', '_', trim((string)$account_tz)));
+    if ($key === '') {
+        $key = 'auto';
+    }
+
+    if ($conn_pg) {
+        $sql = "SELECT gmt_offset, dst_enable
+                FROM public.provision_polycom_timezones
+                WHERE iana_key = $1 AND is_active = TRUE
+                LIMIT 1;";
+        $res = @pg_query_params($conn_pg, $sql, [$key]);
+        if ($res && pg_num_rows($res) > 0) {
+            return pg_fetch_assoc($res);
+        }
+    }
+
+    return $fallback_map[$key] ?? $fallback_map['auto'];
+}
+
+function resolve_polycom_language_from_db($conn_pg, array $account_doc, array $fallback_map): array {
+    $candidates = [
+        $account_doc['language'] ?? null,
+        $account_doc['ui_language'] ?? null,
+        $account_doc['prefs']['language'] ?? null,
+    ];
+
+    $key = 'auto';
+    foreach ($candidates as $candidate) {
+        if (is_string($candidate) && trim($candidate) !== '') {
+            $key = strtolower(str_replace('_', '-', trim($candidate)));
+            break;
+        }
+    }
+
+    if ($conn_pg) {
+        $sql = "SELECT display_language, lang_code, fusion_tag
+                FROM public.provision_polycom_languages
+                WHERE lang_key = $1 AND is_active = TRUE
+                LIMIT 1;";
+        $res = @pg_query_params($conn_pg, $sql, [$key]);
+        if ($res && pg_num_rows($res) > 0) {
+            return pg_fetch_assoc($res);
+        }
+    }
+
+    return $fallback_map[$key] ?? $fallback_map['auto'];
+}
+
+function seed_polycom_timezones($conn_pg, array $map): void {
+    $sql = "INSERT INTO public.provision_polycom_timezones (
+                iana_key, label, gmt_offset, dst_enable
+            ) VALUES ($1, $2, $3, $4)
+            ON CONFLICT (iana_key) DO UPDATE
+            SET label      = EXCLUDED.label,
+                gmt_offset = EXCLUDED.gmt_offset,
+                dst_enable = EXCLUDED.dst_enable,
+                updated_at = NOW();";
+
+    foreach ($map as $iana_key => $row) {
+        pg_query_params($conn_pg, $sql, [
+            strtolower(str_replace('-', '_', trim($iana_key))),
+            $row['label'],
+            $row['gmt_offset'],
+            $row['dst_enable'],
+        ]);
+    }
+}
+
+function seed_polycom_languages($conn_pg, array $map): void {
+    $sql = "INSERT INTO public.provision_polycom_languages (
+                lang_key, label, display_language, lang_code, fusion_tag
+            ) VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (lang_key) DO UPDATE
+            SET label            = EXCLUDED.label,
+                display_language = EXCLUDED.display_language,
+                lang_code        = EXCLUDED.lang_code,
+                fusion_tag       = EXCLUDED.fusion_tag,
+                updated_at       = NOW();";
+
+    foreach ($map as $lang_key => $row) {
+        pg_query_params($conn_pg, $sql, [
+            strtolower(str_replace('_', '-', trim($lang_key))),
+            $row['label'],
+            $row['display_language'],
+            $row['lang_code'],
+            $row['fusion_tag'],
+        ]);
+    }
+}
+
+function resolve_fanvil_tz_from_db($conn_pg, ?string $account_tz, array $fallback_map): array {
+    $key = strtolower(str_replace('-', '_', trim((string)$account_tz)));
+    if ($key === '') {
+        $key = 'auto';
+    }
+
+    if ($conn_pg) {
+        $sql = "SELECT fv_tz, gmt_offset, dst_enable
+                FROM public.provision_fanvil_timezones
+                WHERE iana_key = $1 AND is_active = TRUE
+                LIMIT 1;";
+        $res = @pg_query_params($conn_pg, $sql, [$key]);
+        if ($res && pg_num_rows($res) > 0) {
+            return pg_fetch_assoc($res);
+        }
+    }
+
+    return $fallback_map[$key] ?? $fallback_map['auto'];
+}
+
+function resolve_fanvil_language_from_db($conn_pg, array $account_doc, array $fallback_map): array {
+    $candidates = [
+        $account_doc['language'] ?? null,
+        $account_doc['ui_language'] ?? null,
+        $account_doc['prefs']['language'] ?? null,
+    ];
+
+    $key = 'auto';
+    foreach ($candidates as $candidate) {
+        if (is_string($candidate) && trim($candidate) !== '') {
+            $key = strtolower(str_replace('_', '-', trim($candidate)));
+            break;
+        }
+    }
+
+    if ($conn_pg) {
+        $sql = "SELECT fv_lang, lang_code, fusion_tag
+                FROM public.provision_fanvil_languages
+                WHERE lang_key = $1 AND is_active = TRUE
+                LIMIT 1;";
+        $res = @pg_query_params($conn_pg, $sql, [$key]);
+        if ($res && pg_num_rows($res) > 0) {
+            return pg_fetch_assoc($res);
+        }
+    }
+
+    return $fallback_map[$key] ?? $fallback_map['auto'];
+}
+
+function seed_fanvil_timezones($conn_pg, array $map): void {
+    $sql = "INSERT INTO public.provision_fanvil_timezones (
+                iana_key, label, fv_tz, gmt_offset, dst_enable
+            ) VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (iana_key) DO UPDATE
+            SET label      = EXCLUDED.label,
+                fv_tz      = EXCLUDED.fv_tz,
+                gmt_offset = EXCLUDED.gmt_offset,
+                dst_enable = EXCLUDED.dst_enable,
+                updated_at = NOW();";
+
+    foreach ($map as $iana_key => $row) {
+        pg_query_params($conn_pg, $sql, [
+            strtolower(str_replace('-', '_', trim($iana_key))),
+            $row['label'],
+            $row['fv_tz'],
+            $row['gmt_offset'],
+            $row['dst_enable'],
+        ]);
+    }
+}
+
+function seed_fanvil_languages($conn_pg, array $map): void {
+    $sql = "INSERT INTO public.provision_fanvil_languages (
+                lang_key, label, fv_lang, lang_code, fusion_tag
+            ) VALUES ($1, $2, $3, $4, $5)
+            ON CONFLICT (lang_key) DO UPDATE
+            SET label      = EXCLUDED.label,
+                fv_lang    = EXCLUDED.fv_lang,
+                lang_code  = EXCLUDED.lang_code,
+                fusion_tag = EXCLUDED.fusion_tag,
+                updated_at = NOW();";
+
+    foreach ($map as $lang_key => $row) {
+        pg_query_params($conn_pg, $sql, [
+            strtolower(str_replace('_', '-', trim($lang_key))),
+            $row['label'],
+            $row['fv_lang'],
+            $row['lang_code'],
+            $row['fusion_tag'],
+        ]);
+    }
+}
+
 function seed_yealink_languages($conn_pg, array $map): void {
     $sql = "INSERT INTO public.provision_yealink_languages (
                 lang_key, label, yl_lang, lang_code, fusion_tag
@@ -379,6 +563,201 @@ $request_data_device  = $row_doc;
 
 $other_uuid = trim(file_get_contents('/proc/sys/kernel/random/uuid'));
 
+
+$polycom_timezones = [
+    'auto' => [
+        'label'       => 'Automatic / Default',
+        'gmt_offset'  => '0',
+        'dst_enable'  => '0',
+    ],
+    'america/santo_domingo' => [
+        'label'       => 'Atlantic Standard Time (Republica Dominicana)',
+        'gmt_offset'  => '-14400',
+        'dst_enable'  => '0',
+    ],
+    'america/puerto_rico' => [
+        'label'       => 'Atlantic Standard Time',
+        'gmt_offset'  => '-14400',
+        'dst_enable'  => '0',
+    ],
+    'america/new_york' => [
+        'label'       => 'Eastern Time (US & Canada)',
+        'gmt_offset'  => '-18000',
+        'dst_enable'  => '1',
+    ],
+    'america/chicago' => [
+        'label'       => 'Central Time (US & Canada)',
+        'gmt_offset'  => '-21600',
+        'dst_enable'  => '1',
+    ],
+    'america/denver' => [
+        'label'       => 'Mountain Time (US & Canada)',
+        'gmt_offset'  => '-25200',
+        'dst_enable'  => '1',
+    ],
+    'america/los_angeles' => [
+        'label'       => 'Pacific Time (US & Canada)',
+        'gmt_offset'  => '-28800',
+        'dst_enable'  => '1',
+    ],
+    'europe/london' => [
+        'label'       => 'GMT / BST (London)',
+        'gmt_offset'  => '0',
+        'dst_enable'  => '1',
+    ],
+    'europe/madrid' => [
+        'label'       => 'Central European Time (Madrid / Paris / Berlin)',
+        'gmt_offset'  => '3600',
+        'dst_enable'  => '1',
+    ],
+    'europe/athens' => [
+        'label'       => 'Eastern European Time (Athens / Helsinki)',
+        'gmt_offset'  => '7200',
+        'dst_enable'  => '1',
+    ],
+];
+
+$polycom_languages = [
+    'auto' => [
+        'label'            => 'Automatic / Default',
+        'display_language' => 'English_United_States',
+        'lang_code'        => 'en',
+        'fusion_tag'       => 'en-us',
+    ],
+    'en-us' => [
+        'label'            => 'English (US)',
+        'display_language' => 'English_United_States',
+        'lang_code'        => 'en',
+        'fusion_tag'       => 'en-us',
+    ],
+    'es-do' => [
+        'label'            => 'Spanish (Dominican Republic)',
+        'display_language' => 'Spanish_Spain',
+        'lang_code'        => 'es',
+        'fusion_tag'       => 'es-do',
+    ],
+    'es-es' => [
+        'label'            => 'Spanish (Spain)',
+        'display_language' => 'Spanish_Spain',
+        'lang_code'        => 'es',
+        'fusion_tag'       => 'es-es',
+    ],
+    'fr-fr' => [
+        'label'            => 'French (France)',
+        'display_language' => 'French_France',
+        'lang_code'        => 'fr',
+        'fusion_tag'       => 'fr-fr',
+    ],
+    'pt-br' => [
+        'label'            => 'Portuguese (Brazil)',
+        'display_language' => 'Portuguese_Brazil',
+        'lang_code'        => 'pt',
+        'fusion_tag'       => 'pt-br',
+    ],
+];
+
+$fanvil_languages = [
+    'auto' => [
+        'label'      => 'Automatic / Default',
+        'fv_lang'    => 'en',
+        'lang_code'  => 'en',
+        'fusion_tag' => 'en-us',
+    ],
+    'en-us' => [
+        'label'      => 'English (US)',
+        'fv_lang'    => 'en',
+        'lang_code'  => 'en',
+        'fusion_tag' => 'en-us',
+    ],
+    'es-do' => [
+        'label'      => 'Spanish (Dominican Republic)',
+        'fv_lang'    => 'es',
+        'lang_code'  => 'es',
+        'fusion_tag' => 'es-do',
+    ],
+    'es-es' => [
+        'label'      => 'Spanish (Spain)',
+        'fv_lang'    => 'es',
+        'lang_code'  => 'es',
+        'fusion_tag' => 'es-es',
+    ],
+    'fr-fr' => [
+        'label'      => 'French (France)',
+        'fv_lang'    => 'fr',
+        'lang_code'  => 'fr',
+        'fusion_tag' => 'fr-fr',
+    ],
+    'pt-br' => [
+        'label'      => 'Portuguese (Brazil)',
+        'fv_lang'    => 'pt',
+        'lang_code'  => 'pt',
+        'fusion_tag' => 'pt-br',
+    ],
+];
+
+
+$fanvil_timezones = [
+    'auto' => [
+        'label'       => 'Automatic (NTP / DHCP)',
+        'fv_tz'       => 'auto',
+        'gmt_offset'  => '0',
+        'dst_enable'  => '0',
+    ],
+    'america/santo_domingo' => [
+        'label'       => 'Atlantic Standard Time (Republica Dominicana)',
+        'fv_tz'       => 'GMT-04:00',
+        'gmt_offset'  => '-4',
+        'dst_enable'  => '0',
+    ],
+    'america/puerto_rico' => [
+        'label'       => 'Atlantic Standard Time',
+        'fv_tz'       => 'GMT-04:00',
+        'gmt_offset'  => '-4',
+        'dst_enable'  => '0',
+    ],
+    'america/new_york' => [
+        'label'       => 'Eastern Time (US & Canada)',
+        'fv_tz'       => 'GMT-05:00',
+        'gmt_offset'  => '-5',
+        'dst_enable'  => '1',
+    ],
+    'america/chicago' => [
+        'label'       => 'Central Time (US & Canada)',
+        'fv_tz'       => 'GMT-06:00',
+        'gmt_offset'  => '-6',
+        'dst_enable'  => '1',
+    ],
+    'america/denver' => [
+        'label'       => 'Mountain Time (US & Canada)',
+        'fv_tz'       => 'GMT-07:00',
+        'gmt_offset'  => '-7',
+        'dst_enable'  => '1',
+    ],
+    'america/los_angeles' => [
+        'label'       => 'Pacific Time (US & Canada)',
+        'fv_tz'       => 'GMT-08:00',
+        'gmt_offset'  => '-8',
+        'dst_enable'  => '1',
+    ],
+    'europe/london' => [
+        'label'       => 'GMT / BST (London)',
+        'fv_tz'       => 'GMT+00:00',
+        'gmt_offset'  => '0',
+        'dst_enable'  => '1',
+    ],
+    'europe/madrid' => [
+        'label'       => 'Central European Time (Madrid / Paris / Berlin)',
+        'fv_tz'       => 'GMT+01:00',
+        'gmt_offset'  => '+1',
+        'dst_enable'  => '1',
+    ],
+    'europe/athens' => [
+        'label'       => 'Eastern European Time (Athens / Helsinki)',
+        'fv_tz'       => 'GMT+02:00',
+        'gmt_offset'  => '+2',
+        'dst_enable'  => '1',
+    ],
+];
 
 $yealink_languages = [
     'auto' => [
@@ -986,12 +1365,32 @@ $cmd_json_patch = 'curl -s -H "Content-Type: application/json" -H "X-Auth-Token:
         safe_sql_exec($conn_pg, $sql, $params);
         file_put_contents("/var/www/html/webhook-data.log",$params, FILE_APPEND);
 
+	seed_polycom_timezones($conn_pg, $polycom_timezones);
+	seed_polycom_languages($conn_pg, $polycom_languages);
 
+	seed_fanvil_timezones($conn_pg, $fanvil_timezones);
+	seed_fanvil_languages($conn_pg, $fanvil_languages);
+	
 	seed_grandstream_timezones($conn_pg, $grandstream_timezones);
 	seed_grandstream_languages($conn_pg, $grandstream_languages);
 
 	seed_yealink_timezones($conn_pg, $yealink_timezones);
 	seed_yealink_languages($conn_pg, $yealink_languages);
+
+	$fv_tz   = resolve_fanvil_tz_from_db($conn_pg, $request_data_account['timezone'] ?? 'auto', $fanvil_timezones);
+$fv_lang = resolve_fanvil_language_from_db($conn_pg, $request_data_account, $fanvil_languages);
+
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'fanvil_time_zone',   'text', $fv_tz['fv_tz']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'fanvil_dst_enable',  'text', $fv_tz['dst_enable']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'fanvil_language',    'text', $fv_lang['fv_lang']);
+
+
+$pc_tz   = resolve_polycom_tz_from_db($conn_pg, $request_data_account['timezone'] ?? 'auto', $polycom_timezones);
+$pc_lang = resolve_polycom_language_from_db($conn_pg, $request_data_account, $polycom_languages);
+
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'polycom_gmt_offset',       'text', $pc_tz['gmt_offset']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'polycom_dst_enable',       'text', $pc_tz['dst_enable']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'polycom_display_language', 'text', $pc_lang['display_language']);
 
 //	shell_exec("sudo psql -d " . '"' . $dbconn . '" -c ' . '"' . $sql . '"'  );
 
@@ -1017,7 +1416,26 @@ $cmd_json_patch = 'curl -s -H "Content-Type: application/json" -H "X-Auth-Token:
 	safe_sql_exec($conn_pg, $sql, $sql_params);
         }
 
+	$fv_tz   = resolve_fanvil_tz_from_db($conn_pg, $request_data_account['timezone'] ?? 'auto', $fanvil_timezones);
+$fv_lang = resolve_fanvil_language_from_db($conn_pg, $request_data_account, $fanvil_languages);
 
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'fanvil_location',   'text', $fv_tz['fv_tz']);
+//upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'fanvil_time_zone',   'text', $fv_tz['fv_tz']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'fanvil_dst_enable',  'text', $fv_tz['dst_enable']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'fanvil_language',    'text', $fv_lang['fv_lang']);
+
+$pc_tz   = resolve_polycom_tz_from_db($conn_pg, $request_data_account['timezone'] ?? 'auto', $polycom_timezones);
+$pc_lang = resolve_polycom_language_from_db($conn_pg, $request_data_account, $polycom_languages);
+
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'polycom_gmt_offset',       'text', $pc_tz['gmt_offset']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'polycom_dst_enable',       'text', $pc_tz['dst_enable']);
+upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'polycom_display_language', 'text', $pc_lang['display_language']);
+
+	seed_polycom_timezones($conn_pg, $polycom_timezones);
+	seed_polycom_languages($conn_pg, $polycom_languages);
+
+	seed_fanvil_timezones($conn_pg, $fanvil_timezones);
+	seed_fanvil_languages($conn_pg, $fanvil_languages);
 	seed_grandstream_timezones($conn_pg, $grandstream_timezones);
 	seed_grandstream_languages($conn_pg, $grandstream_languages);
 
@@ -1060,8 +1478,8 @@ upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'yealink_dst_e
 upsert_domain_setting_value($conn_pg, $account_uuid, 'provision', 'yealink_dst_type',       'text', $yl_tz['dst_type']);
 
 
-
-
+        
+        
 // Dentro de provisioner() para cuenta (doc_created / doc_edited):
 $gs_lang = resolve_grandstream_language_from_db($conn_pg, $request_data_account, $grandstream_languages);
 
@@ -1108,7 +1526,7 @@ upsert_domain_setting_value(
     $yl_lang['fusion_tag']
 );
 
-
+        
         $res_check = safe_sql_exec($conn_pg, $sql_settings_prov_check, [$account_uuid, 'provision', 'enabled']);
 	//file_put_contents("/var/www/html/webhook-data.log",$sql_settings_check, FILE_APPEND);
 
@@ -1153,7 +1571,7 @@ foreach ($settings_to_insert as $set) {
 
 	}
 
-
+        
 
 
 
@@ -1167,7 +1585,7 @@ foreach ($settings_to_insert as $set) {
         safe_sql_exec($conn_pg, $sql, [$account_uuid]);
 
 	} else {
-	                        echo "No action or event from webhook performed";
+		                echo "No action or event from webhook performed";
 	        }
 
 
@@ -1706,7 +2124,7 @@ foreach ($settings_to_insert as $set) {
 
 
 	        } else {
-	                        echo "No action or event from webhook performed";
+		                echo "No action or event from webhook performed";
 
 	        }
 
