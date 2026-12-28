@@ -1287,10 +1287,10 @@ $account_uuid = preg_replace("/(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})/i", "$1-$2-$
 //$dbconn = "postgres://" . $user . ":" . $password . "@" . $host . "/" . $database . "?sslmode=require" ;
 
 // En lugar de tu variable $dbconn actual, creamos la conexión nativa:
-$host = 'prov-fusion.lxd';
+$host = 'prov-fusion';
 $database = 'fusionpbx';
 $user = 'fusionpbx';
-$password = 'f55QjnP9RCdFxD7fHx5r8kBZ0';
+$password = '<password>';
 
 
 $dbconn = "host=$host dbname=$database user=$user password=$password sslmode=require";
