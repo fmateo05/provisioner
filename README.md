@@ -13,6 +13,8 @@
 | **Zero-Touch Provisioning (ZTP)** | Missing or reliant on third-party hosted redirect servers. | **Self-hosted universal ZTP** via `User-Agent` detection and DHCP Option 66. |
 | **Portability & Isolation** | Often tied to monolithic bare-metal servers that are hard to clone or migrate. | **Cloud-native & lightweight** — non-root containers, LavinMQ/RabbitMQ, ideal for LXD + OVN and Nebula VPN. |
 
+#### Unlike static provisioning matrices (~179 listed entries on 2600Hz or lists frozen since 2021), Aurus Provisioner actively tracks 397 verified phone models from the FusionPBX master branch—delivering native Cisco SPA/MPP, Fanvil, and DECT support for Reprise 5.4.
+
 ### Why Choose This Stack Today?
 * **Production-Ready, Zero Waiting:** No waiting on promised closed-source releases. Get open signaling, media, **Call Center**, **STIR/SHAKEN**, and **381-model provisioning** working day one.
 * **Built to Scale Independently:** Zero telemetry, zero Monster UI lock-in, and complete freedom from proprietary hardware—runs equally well across standard cloud VPS clusters or isolated LXD/OVN environments.
