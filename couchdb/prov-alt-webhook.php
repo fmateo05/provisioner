@@ -100,6 +100,25 @@ function resolve_grandstream_language_from_db($conn_pg, array $account_doc, arra
     return $fallback_map[$key] ?? $fallback_map['auto'];
 }
 
+function seed_grandstream_timezones($conn_pg, array $map): void {
+    $sql = "INSERT INTO public.provision_grandstream_timezones (iana_key, label, gmt_offset, tz_value)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (iana_key) DO UPDATE
+            SET label      = EXCLUDED.label,
+                gmt_offset = EXCLUDED.gmt_offset,
+                tz_value   = EXCLUDED.tz_value,
+                updated_at = NOW();";
+
+    foreach ($map as $iana_key => $row) {
+        pg_query_params($conn_pg, $sql, [
+            strtolower(trim($iana_key)),
+            $row['label'],
+            $row['gmt_offset'],
+            $row['tz_value'],
+        ]);
+    }
+}
+
 function seed_grandstream_languages($conn_pg, array $map): void {
     $sql = "INSERT INTO public.provision_grandstream_languages (
                 lang_key, label, lang_code, sip_lang, fusion_tag
@@ -273,16 +292,15 @@ function upsert_domain_setting_value(
     $sql_upd = "UPDATE public.v_domain_settings
                 SET domain_setting_value = $1,
                     domain_setting_name = $2,
-                    domain_setting_type = $3,
                     domain_setting_enabled = true
-                WHERE domain_uuid = $4
-                  AND domain_setting_category = $5
-                  AND domain_setting_subcategory = $6;";
+                WHERE domain_uuid = $3
+                  AND domain_setting_category = $4
+                  AND domain_setting_subcategory = $5;";
 
     $res_upd = safe_sql_exec($conn_pg, $sql_upd, [
         $setting_value,
         $name,
-        $type,
+//        $type,
         $domain_uuid,
         $category,
         $subcategory,
@@ -405,53 +423,89 @@ $yealink_languages = [
         'lang_code'  => 'pt',
         'fusion_tag' => 'pt-br',
     ],
+    'de-de' => [
+        'label'      => 'German ()',
+        'yl_lang'    => 'German',
+        'lang_code'  => 'de',
+        'fusion_tag' => 'de-de',
+    ],
+    'ru-ru' => [
+        'label'      => 'Russian ()',
+        'yl_lang'    => 'Russian',
+        'lang_code'  => 'ru',
+        'fusion_tag' => 'ru-ru',
+    ],
+    'nl-be' => [
+        'label'      => 'Dutch ()',
+        'yl_lang'    => 'Dutch',
+        'lang_code'  => 'nl',
+        'fusion_tag' => 'nl-be',
+    ],
 ];
+
 
 $grandstream_languages = [
     'auto' => [
         'label'      => 'Automatic / Default',
-        'lang_code'  => 'auto',
-        'sip_lang'   => 'English',
+        'yl_lang'    => 'English',
+        'lang_code'  => 'en',
         'fusion_tag' => 'en-us',
     ],
     'en-us' => [
         'label'      => 'English (US)',
+        'yl_lang'    => 'English',
         'lang_code'  => 'en',
-        'sip_lang'   => 'English',
         'fusion_tag' => 'en-us',
     ],
     'es-do' => [
         'label'      => 'Spanish (Dominican Republic)',
+        'yl_lang'    => 'Spanish',
         'lang_code'  => 'es',
-        'sip_lang'   => 'Spanish',
         'fusion_tag' => 'es-do',
     ],
     'es-es' => [
         'label'      => 'Spanish (Spain)',
+        'yl_lang'    => 'Spanish',
         'lang_code'  => 'es',
-        'sip_lang'   => 'Spanish',
         'fusion_tag' => 'es-es',
     ],
     'es-mx' => [
         'label'      => 'Spanish (Mexico)',
+        'yl_lang'    => 'Spanish',
         'lang_code'  => 'es',
-        'sip_lang'   => 'Spanish',
         'fusion_tag' => 'es-mx',
     ],
     'fr-fr' => [
         'label'      => 'French (France)',
+        'yl_lang'    => 'French',
         'lang_code'  => 'fr',
-        'sip_lang'   => 'French',
         'fusion_tag' => 'fr-fr',
     ],
     'pt-br' => [
         'label'      => 'Portuguese (Brazil)',
+        'yl_lang'    => 'Portuguese',
         'lang_code'  => 'pt',
-        'sip_lang'   => 'Portuguese',
         'fusion_tag' => 'pt-br',
     ],
+    'de-de' => [
+        'label'      => 'German ()',
+        'yl_lang'    => 'German',
+        'lang_code'  => 'de',
+        'fusion_tag' => 'de-de',
+    ],
+    'ru-ru' => [
+        'label'      => 'Russian ()',
+        'yl_lang'    => 'Russian',
+        'lang_code'  => 'ru',
+        'fusion_tag' => 'ru-ru',
+    ],
+    'nl-be' => [
+        'label'      => 'Dutch ()',
+        'yl_lang'    => 'Dutch',
+        'lang_code'  => 'nl',
+        'fusion_tag' => 'nl-be',
+    ],
 ];
-
 
 $yealink_timezones = [
     'auto' => [
@@ -934,6 +988,10 @@ $cmd_json_patch = 'curl -s -H "Content-Type: application/json" -H "X-Auth-Token:
 
 
 	seed_grandstream_timezones($conn_pg, $grandstream_timezones);
+	seed_grandstream_languages($conn_pg, $grandstream_languages);
+
+	seed_yealink_timezones($conn_pg, $yealink_timezones);
+	seed_yealink_languages($conn_pg, $yealink_languages);
 
 //	shell_exec("sudo psql -d " . '"' . $dbconn . '" -c ' . '"' . $sql . '"'  );
 
@@ -960,7 +1018,11 @@ $cmd_json_patch = 'curl -s -H "Content-Type: application/json" -H "X-Auth-Token:
         }
 
 
+	seed_grandstream_timezones($conn_pg, $grandstream_timezones);
+	seed_grandstream_languages($conn_pg, $grandstream_languages);
 
+	seed_yealink_timezones($conn_pg, $yealink_timezones);
+	seed_yealink_languages($conn_pg, $yealink_languages);
 
 	$account_timezone = resolve_account_timezone($request_data_account, 'America/Santo_Domingo');
 //upsert_domain_timezone($conn_pg, $account_uuid, $account_timezone);
