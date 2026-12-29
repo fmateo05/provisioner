@@ -1,3 +1,47 @@
+CREATE TABLE IF NOT EXISTS public.provision_polycom_timezones (
+    id          SERIAL PRIMARY KEY,
+    iana_key    VARCHAR(100) NOT NULL UNIQUE,
+    label       TEXT         NOT NULL,
+    gmt_offset  VARCHAR(16)  NOT NULL,
+    dst_enable  VARCHAR(2)   NOT NULL DEFAULT '0',
+    is_active   BOOLEAN      NOT NULL DEFAULT TRUE,
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.provision_polycom_languages (
+    id               SERIAL PRIMARY KEY,
+    lang_key         VARCHAR(32)  NOT NULL UNIQUE,
+    label            TEXT         NOT NULL,
+    display_language VARCHAR(64)  NOT NULL,
+    lang_code        VARCHAR(16)  NOT NULL,
+    fusion_tag       VARCHAR(16)  NOT NULL,
+    is_active        BOOLEAN      NOT NULL DEFAULT TRUE,
+    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.provision_fanvil_timezones (
+    id          SERIAL PRIMARY KEY,
+    iana_key    VARCHAR(100) NOT NULL UNIQUE,
+    label       TEXT         NOT NULL,
+    fv_tz       VARCHAR(32)  NOT NULL,
+    gmt_offset  VARCHAR(10)  NOT NULL,
+    dst_enable  VARCHAR(2)   NOT NULL DEFAULT '0',
+    is_active   BOOLEAN      NOT NULL DEFAULT TRUE,
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.provision_fanvil_languages (
+    id          SERIAL PRIMARY KEY,
+    lang_key    VARCHAR(32)  NOT NULL UNIQUE,
+    label       TEXT         NOT NULL,
+    fv_lang     VARCHAR(16)  NOT NULL,
+    lang_code   VARCHAR(16)  NOT NULL,
+    fusion_tag  VARCHAR(16)  NOT NULL,
+    is_active   BOOLEAN      NOT NULL DEFAULT TRUE,
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+
 CREATE TABLE IF NOT EXISTS public.provision_yealink_languages (
     id          SERIAL PRIMARY KEY,
     lang_key    VARCHAR(32)  NOT NULL UNIQUE,
