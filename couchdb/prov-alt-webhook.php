@@ -20,6 +20,260 @@ return $result_user['presence_id'];
 //file_put_contents("/var/www/html/webhook-data.log",print_r($json,true), FILE_APPEND);
 }
 
+function clamp_float(float $val, float $min, float $max): float {
+    return max($min, min($max, $val));
+}
+
+/**
+ * Convierte un porcentaje a un valor dentro del rango [min, max] del dispositivo.
+ * - $mode = 'signed': -100 => min, 0 => default (o punto medio), +100 => max
+ * - $mode = 'unsigned': 0 => min, 100 => max
+ */
+function percent_to_device_volume(
+    float $percent,
+    array $profile,
+    string $mode = 'signed',
+    float $step = 1.0
+) {
+    $min     = (float)$profile['min'];
+    $max     = (float)$profile['max'];
+    $default = isset($profile['default']) ? (float)$profile['default'] : (($min + $max) / 2.0);
+
+    if ($mode === 'unsigned') {
+        $p = clamp_float($percent, 0.0, 100.0) / 100.0;
+        $raw = $min + ($p * ($max - $min));
+    } else {
+        $p = clamp_float($percent, -100.0, 100.0);
+        if ($p < 0) {
+            $ratio = ($p + 100.0) / 100.0; // -100 -> 0, 0 -> 1
+            $raw = $min + ($ratio * ($default - $min));
+        } elseif ($p > 0) {
+            $ratio = $p / 100.0; // 0 -> 0, +100 -> 1
+            $raw = $default + ($ratio * ($max - $default));
+        } else {
+            $raw = $default;
+        }
+    }
+
+    $stepped = round($raw / $step) * $step;
+    $clamped = clamp_float($stepped, min($min, $max), max($min, $max));
+
+    return (floor($step) == $step) ? (int)round($clamped) : round($clamped, 2);
+}
+
+
+
+function build_yealink_t2x_volume_vars(array $device_doc, array $profile): array {
+    $audio = $device_doc['settings']['audio'] ?? [];
+    $mode  = (($audio['scale'] ?? 'signed') === 'unsigned') ? 'unsigned' : 'signed';
+
+    $speaker_pct = (float)($audio['speaker_pct'] ?? 0);
+    $handset_pct = (float)($audio['handset_pct'] ?? 0);
+    $headset_pct = (float)($audio['headset_pct'] ?? $speaker_pct);
+
+    $tone_speaker_pct = (float)($audio['tone_speaker_pct'] ?? $speaker_pct);
+    $tone_handset_pct = (float)($audio['tone_handset_pct'] ?? $handset_pct);
+    $tone_headset_pct = (float)($audio['tone_headset_pct'] ?? $headset_pct);
+
+    return [
+        'voice.handfree.spk_vol' => (string)percent_to_device_volume($speaker_pct,      $profile['spk_vol']['speaker'], $mode, 1),
+        'voice.handset.spk_vol'  => (string)percent_to_device_volume($handset_pct,      $profile['spk_vol']['handset'], $mode, 1),
+        'voice.headset.spk_vol'  => (string)percent_to_device_volume($headset_pct,      $profile['spk_vol']['headset'], $mode, 1),
+        'voice.handfree.tone_vol'=> (string)percent_to_device_volume($tone_speaker_pct, $profile['tone_vol']['speaker'], $mode, 1),
+        'voice.handset.tone_vol' => (string)percent_to_device_volume($tone_handset_pct, $profile['tone_vol']['handset'], $mode, 1),
+        'voice.headset.tone_vol' => (string)percent_to_device_volume($tone_headset_pct, $profile['tone_vol']['headset'], $mode, 1),
+    ];
+}
+
+function build_grandstream_volume_vars(
+    array $device_doc,
+    array $profiles,
+    string $family = 'default'
+): array {
+    $audio   = $device_doc['settings']['audio'] ?? [];
+    $key     = strtolower(trim($family));
+    $profile = $profiles[$key] ?? $profiles['default'];
+    $mode    = (($audio['scale'] ?? $profile['scale_mode']) === 'unsigned') ? 'unsigned' : 'signed';
+
+    $speaker_pct = (float)($audio['speaker_pct'] ?? 0);
+    $handset_pct = (float)($audio['handset_pct'] ?? 0);
+    $headset_pct = (float)($audio['headset_pct'] ?? $speaker_pct);
+    $ringer_pct  = (float)($audio['ringer_pct']  ?? $speaker_pct);
+
+    return [
+        'grandstream_speaker_vol' => (string)percent_to_device_volume($speaker_pct, $profile['speaker'], $mode, 1.0),
+        'grandstream_handset_vol' => (string)percent_to_device_volume($handset_pct, $profile['handset'], $mode, 1.0),
+        'grandstream_headset_vol' => (string)percent_to_device_volume($headset_pct, $profile['headset'], $mode, 1.0),
+        'grandstream_ringer_vol'  => (string)percent_to_device_volume($ringer_pct,  $profile['ringer'],  $mode, 1.0),
+    ];
+}
+
+
+function build_polycom_volume_vars(
+    array $device_doc,
+    array $profiles,
+    string $family = 'default'
+): array {
+    $audio   = $device_doc['settings']['audio'] ?? [];
+    $profile = $profiles[strtolower($family)] ?? $profiles['default'];
+    $mode    = (($audio['scale'] ?? $profile['scale_mode']) === 'unsigned') ? 'unsigned' : 'signed';
+
+    $speaker_pct = (float)($audio['speaker_pct'] ?? 0);
+    $handset_pct = (float)($audio['handset_pct'] ?? 0);
+    $headset_pct = (float)($audio['headset_pct'] ?? $speaker_pct);
+
+    return [
+        'polycom_speaker_vol' => (string)percent_to_device_volume($speaker_pct, $profile['speaker'], $mode, 1),
+        'polycom_handset_vol' => (string)percent_to_device_volume($handset_pct, $profile['handset'], $mode, 1),
+        'polycom_headset_vol' => (string)percent_to_device_volume($headset_pct, $profile['headset'], $mode, 1),
+    ];
+}
+
+function upsert_device_setting_value(
+    $conn_pg,
+    string $device_uuid,
+    string $domain_uuid,
+    string $category,
+    string $subcategory,
+    string $name,
+    string $value,
+    bool $enabled = true,
+    string $description = '',
+    ?string $actor_user_uuid = null
+): bool {
+    if (!$conn_pg) {
+        return false;
+    }
+
+    if (!@pg_query($conn_pg, 'BEGIN')) {
+        return false;
+    }
+
+    $enabled_pg = $enabled ? 't' : 'f';
+
+    $sel_sql = "SELECT device_setting_uuid
+                FROM public.v_device_settings
+                WHERE device_uuid = $1
+                  AND device_setting_category = $2
+                  AND device_setting_subcategory = $3
+                ORDER BY insert_date ASC NULLS LAST, device_setting_uuid ASC
+                LIMIT 1
+                FOR UPDATE;";
+
+    $sel_res = @pg_query_params($conn_pg, $sel_sql, [
+        $device_uuid,
+        $category,
+        $subcategory,
+    ]);
+
+    if (!$sel_res) {
+        @pg_query($conn_pg, 'ROLLBACK');
+        return false;
+    }
+
+    $row = pg_fetch_assoc($sel_res);
+
+    if ($row && !empty($row['device_setting_uuid'])) {
+        $upd_sql = "UPDATE public.v_device_settings
+                    SET domain_uuid                = $1,
+                        device_setting_name        = $2,
+                        device_setting_value       = $3,
+                        device_setting_enabled     = $4,
+                        device_setting_description = $5,
+                        update_date                = NOW(),
+                        update_user                = COALESCE($6::uuid, update_user)
+                    WHERE device_setting_uuid = $7::uuid;";
+
+        $ok = (bool)@pg_query_params($conn_pg, $upd_sql, [
+            $domain_uuid,
+            $name,
+            $value,
+            $enabled_pg,
+            $description,
+            $actor_user_uuid,
+            $row['device_setting_uuid'],
+        ]);
+    } else {
+        $ins_sql = "INSERT INTO public.v_device_settings (
+                        device_setting_uuid,
+                        device_uuid,
+                        domain_uuid,
+                        device_setting_category,
+                        device_setting_subcategory,
+                        device_setting_name,
+                        device_setting_value,
+                        device_setting_enabled,
+                        device_setting_description,
+                        insert_date,
+                        insert_user,
+                        update_date,
+                        update_user
+                    ) VALUES (
+                        gen_random_uuid(),
+                        $1::uuid,
+                        $2::uuid,
+                        $3,
+                        $4,
+                        $5,
+                        $6,
+                        $7,
+                        $8,
+                        NOW(),
+                        $9::uuid,
+                        NOW(),
+                        $9::uuid
+                    );";
+
+        $ok = (bool)@pg_query_params($conn_pg, $ins_sql, [
+            $device_uuid,
+            $domain_uuid,
+            $category,
+            $subcategory,
+            $name,
+            $value,
+            $enabled_pg,
+            $description,
+            $actor_user_uuid,
+        ]);
+    }
+
+    if (!$ok) {
+        @pg_query($conn_pg, 'ROLLBACK');
+        return false;
+    }
+
+    return (bool)@pg_query($conn_pg, 'COMMIT');
+}
+
+
+function sync_device_volumes_to_fusionpbx(
+    $conn_pg,
+    string $device_uuid,
+    string $domain_uuid,
+    string $vendor,
+    array $resolved_vars,
+    ?string $actor_user_uuid = null
+): void {
+    $vendor = strtolower(trim($vendor));
+
+    foreach ($resolved_vars as $subcat => $val) {
+        upsert_device_setting_value(
+            $conn_pg,
+            $device_uuid,
+            $domain_uuid,
+            'provision',
+            $subcat,
+            'text',
+            (string)$val,
+            true,
+            "Auto-synced {$vendor} volume from device.settings.audio",
+            $actor_user_uuid
+        );
+    }
+}
+
+
+
 function resolve_polycom_tz_from_db($conn_pg, ?string $account_tz, array $fallback_map): array {
     $key = strtolower(str_replace('-', '_', trim((string)$account_tz)));
     if ($key === '') {
@@ -563,6 +817,69 @@ $request_data_device  = $row_doc;
 
 $other_uuid = trim(file_get_contents('/proc/sys/kernel/random/uuid'));
 
+
+$grandstream_volume_profiles = [
+    'default' => [
+        'scale_mode' => 'signed', // -100 => min, 0 => default, +100 => max
+        'speaker'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'handset'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'headset'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'ringer'     => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+    ],
+    'gxp' => [
+        'scale_mode' => 'signed',
+        'speaker'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'handset'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'headset'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'ringer'     => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+    ],
+    // Ajusta si tu firmware GRP / HT usa otro rango o escala
+    'grp' => [
+        'scale_mode' => 'signed',
+        'speaker'    => ['min' => 0, 'max' => 10, 'default' => 6, 'step' => 1],
+        'handset'    => ['min' => 0, 'max' => 10, 'default' => 6, 'step' => 1],
+        'headset'    => ['min' => 0, 'max' => 10, 'default' => 6, 'step' => 1],
+        'ringer'     => ['min' => 0, 'max' => 10, 'default' => 6, 'step' => 1],
+    ],
+    'ht' => [
+        'scale_mode' => 'signed',
+        'speaker'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'handset'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'headset'    => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+        'ringer'     => ['min' => 0, 'max' => 10, 'default' => 5, 'step' => 1],
+    ],
+];
+
+
+$yealink_t2x_volume_profile = [
+    'scale_mode' => 'signed', // -100 => min (0), 0 => default (8), +100 => max (15)
+    'spk_vol' => [
+        'speaker' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+        'handset' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+        'headset' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+    ],
+    'tone_vol' => [
+        'speaker' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+        'handset' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+        'headset' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+    ],
+];
+
+$polycom_volume_profiles = [
+    'default' => [
+        'scale_mode' => 'signed', // -100 => min, 0 => default, +100 => max
+        'speaker' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+        'handset' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+        'headset' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+    ],
+    // Ajusta si tu plantilla UCS usa otra escala o rangos por familia (p. ej. VVX)
+    'vvx' => [
+        'scale_mode' => 'signed',
+        'speaker' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+        'handset' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+        'headset' => ['min' => 0, 'max' => 15, 'default' => 8, 'step' => 1],
+    ],
+];
 
 $polycom_timezones = [
     'auto' => [
@@ -1287,10 +1604,10 @@ $account_uuid = preg_replace("/(\w{8})(\w{4})(\w{4})(\w{4})(\w{12})/i", "$1-$2-$
 //$dbconn = "postgres://" . $user . ":" . $password . "@" . $host . "/" . $database . "?sslmode=require" ;
 
 // En lugar de tu variable $dbconn actual, creamos la conexión nativa:
-$host = 'prov-fusion';
+$host = 'host.name';
 $database = 'fusionpbx';
-$user = 'fusionpbx';
-$password = '<password>';
+$user = '';
+$password = '';
 
 
 $dbconn = "host=$host dbname=$database user=$user password=$password sslmode=require";
@@ -1835,7 +2152,39 @@ foreach ($settings_to_insert as $set) {
 
 	        }
 
+		$vendor = strtolower(trim((string)$request_data_device['provision']['endpoint_brand']));
+$family = trim((string)($request_data_device['provision']['endpoint_family']?: 'default'));
+$resolved_vars = [];
 
+if ($vendor === 'yealink') {
+    $raw = build_yealink_t2x_volume_vars($request_data_device, $yealink_t2x_volume_profile);
+
+    // Subcategorías limpias para v_device_settings
+    $resolved_vars = [
+        'yealink_t2x_handfree_spk_vol'  => $raw['voice.handfree.spk_vol'],
+        'yealink_t2x_handset_spk_vol'   => $raw['voice.handset.spk_vol'],
+        'yealink_t2x_headset_spk_vol'   => $raw['voice.headset.spk_vol'],
+        'yealink_t2x_handfree_tone_vol' => $raw['voice.handfree.tone_vol'],
+        'yealink_t2x_handset_tone_vol'  => $raw['voice.handset.tone_vol'],
+        'yealink_t2x_headset_tone_vol'  => $raw['voice.headset.tone_vol'],
+    ];
+} elseif ($vendor === 'polycom') {
+    $resolved_vars = build_polycom_volume_vars($request_data_device, $polycom_volume_profiles, $family);
+
+} elseif ($vendor === 'grandstream') {
+   	$resolved_vars = build_grandstream_volume_vars($request_data_device, $grandstream_volume_profiles, $family);
+}
+
+if (!empty($resolved_vars) && $device_uuid !== '' && $account_uuid !== '') {
+    sync_device_volumes_to_fusionpbx(
+        $conn_pg,
+        $device_uuid,
+        $account_uuid,
+        $vendor,
+        $resolved_vars,
+        $actor_user_uuid ?? null
+    );
+ }
 
 
                // $sql_lines_ck_del= "DELETE FROM public.v_device_keys WHERE device_uuid=(SELECT device_uuid FROM public.v_devices WHERE device_address='". $request_data_device['mac_address']."') ;" ;
