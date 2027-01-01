@@ -25,12 +25,12 @@ if ($method === 'OPTIONS') {
 
 $dsn = sprintf(
         'pgsql:host=%s;port=%s;dbname=%s',
-        getenv('FUSION_PG_HOST') ?: '',
+        getenv('FUSION_PG_HOST') ?: 'prov-fusion.lxd',
         getenv('FUSION_PG_PORT') ?: '5432',
         getenv('FUSION_PG_DB') ?: 'fusionpbx'
 );
 $user = getenv('FUSION_PG_USER') ?: 'fusionpbx';
-$pass = getenv('FUSION_PG_PASS') ?: '';
+$pass = getenv('FUSION_PG_PASS') ?: 'f55QjnP9RCdFxD7fHx5r8kBZ0';
 
 $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 /*
@@ -91,11 +91,11 @@ function get_pg_connection(): PgSql\Connection {
         return $conn;
     }
 
-    $host     = getenv('PGHOST') ?: '';
+    $host     = getenv('PGHOST') ?: 'prov-fusion';
     $port     = getenv('PGPORT') ?: '5432';
     $dbname   = getenv('PGDATABASE') ?: 'fusionpbx';
     $user     = getenv('PGUSER') ?: 'fusionpbx';
-    $password = getenv('PGPASSWORD') ?: '';
+    $password = getenv('PGPASSWORD') ?: 'f55QjnP9RCdFxD7fHx5r8kBZ0';
     $sslmode  = getenv('PGSSLMODE') ?: 'prefer';
 
     // Escapa valores por si contienen espacios o caracteres especiales
@@ -594,7 +594,8 @@ function fetch_device_combo_keys(
 	PDO $pdo,
 	string $domainUuid,
 	string $deviceUuid,
-	?string $vendorUuid = null
+	?string $vendorUuid = null, 
+        ?string $vendorName = null
 ): array {
 	// 1. Mapa de líneas para completar teclas tipo "line" si label/value están vacíos
 	$stmtLines = $pdo->prepare(
@@ -687,9 +688,9 @@ function fetch_device_combo_keys(
                     ]
 		];
 
-		if ($kazooType === 'line') {
-			$item['key']['account'] = $lineNum;
-		}
+//		if ($kazooType === 'line') {
+//			$item['key']['account'] = $lineNum;
+//		}
 
 		$comboKeys[] = $item;
 	}
@@ -701,7 +702,8 @@ function fetch_device_feature_keys(
 	PDO $pdo,
 	string $domainUuid,
 	string $deviceUuid,
-	?string $vendorUuid = null
+	?string $vendorUuid = null ,
+        ?string $vendorName = null
 ): array {
 	// 1. Mapa de líneas para completar teclas tipo "line" si label/value están vacíos
 	$stmtLines = $pdo->prepare(
@@ -794,9 +796,9 @@ function fetch_device_feature_keys(
                     ]
 		];
 
-		if ($kazooType === 'line') {
-			$item['key']['account'] = $lineNum;
-		}
+//		if ($kazooType === 'line') {
+//			$item['key']['account'] = $lineNum;
+//		}
 
 		$featureKeys[] = $item;
 	}
@@ -1331,8 +1333,8 @@ if ($method === 'GET' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9:
     $vendorName = $device['device_vendor'] ?? null ;
     $vendorUuid = resolve_vendor_uuid_pdo($pdo, $vendorName, $device);
 
-    $comboKeys = fetch_device_combo_keys($pdo, $domainUuid, $device['device_uuid'],$vendorUuid);
-    $featureKeys = fetch_device_feature_keys($pdo, $domainUuid, $device['device_uuid'],$vendorUuid);
+    $comboKeys = fetch_device_combo_keys($pdo, $domainUuid, $device['device_uuid'],$vendorUuid,$vendorName);
+    $featureKeys = fetch_device_feature_keys($pdo, $domainUuid, $device['device_uuid'],$vendorUuid,$vendorName);
 
     $stmtSettings = $pdo->prepare(
             'SELECT device_setting_category, device_setting_subcategory, device_setting_name, device_setting_value, device_setting_enabled
@@ -1537,10 +1539,11 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
     $hasSettings = is_array($rawSettings) && $rawSettings !== [];
     $hasLinesPayload = !empty($payload['settings']['lines'] && is_array($payload['settings']['lines']));
     $hasKeysPayload = !empty($payload['settings']['combo_keys']) && is_array($payload['settings']['combo_keys']);
+    
 
     // 1. Buscar dispositivo existente en FusionPBX
     $stmt = $pdo->prepare(
-            'SELECT device_uuid, device_vendor, device_template, device_enabled
+            'SELECT device_uuid, device_vendor, device_model, device_template, device_enabled
                  FROM public.v_devices
                  WHERE domain_uuid = :domain_uuid
                    AND LOWER(REGEXP_REPLACE(device_address, \'[^a-fA-F0-9]\', \'\', \'g\')) = :mac
@@ -1564,6 +1567,8 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
     $brand = strtolower(trim((string) ($payload['brand'] ?? $device['device_vendor'] ?? '')));
     $family = strtolower(trim((string) ($payload['family'] ?? '')));
     $model = strtolower(trim((string) ($payload['model'] ?? '')));
+    $vendorName = $device['device_vendor'] ?? null ;
+    $vendorUuid = resolve_vendor_uuid_pdo($pdo, $vendorName, $device);
 
     //    $template = build_fusion_template_from_model($brand, $family, $model)
     //        ?: (string)$device['device_template'];
@@ -1662,7 +1667,7 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                         ':type'        => $fusion_key_type,
                         ':label'       => $keys['label'],
                         ':value'       => $keys['value'],
-                        ':extension'   => $keys['value'],
+                        ':extension'   => $keys['value']    ,
                         ':key_line'    => $keys['account'],
                     ]); 
                    
@@ -1704,9 +1709,9 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                         ':key_id'      => $index + 1,
                         ':key_vendor'  => $vendorValue,
                         ':type'        => $fusion_key_type,
-                        ':label'       => $keys['label'],
+                        ':label'       => $keys['label'] ?? $keys['value'],
                         ':value'       => $keys['value'],
-                        ':extension'   => $keys['value'],
+                        ':extension'   => $keys['value'] ?? '100',
                         ':key_line'    => $keys['account'],
                     ]); 
                    
@@ -1723,23 +1728,23 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
             if (ob_get_level()) {
                 ob_clean();
             }
-            header('Content-Type: application/json; charset=utf-8');
-            echo json_encode([
-                'status' => 'success',
-                'data' => [
-                    'mac_address' => $macClean,
-                    'brand' => $brand,
-                    'family' => $family,
-                    'model' => $model,
-                    'enabled' => $enabled,
-                    'settings' => [
-                        'lines' => $lines,
-                        'combo_keys' => $rawKeys,
-                        'feature_keys' => $rawKeysfeature
-                    ],
-                ],
-                    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-            exit;
+//            header('Content-Type: application/json; charset=utf-8');
+//            echo json_encode([
+//                'status' => 'success',
+//                'data' => [
+//                    'mac_address' => $macClean,
+//                    'brand' => $brand,
+//                    'family' => $family,
+//                    'model' => $model,
+//                    'enabled' => $enabled,
+//                    'settings' => [
+//                        'lines' => $lines,
+//                        'combo_keys' => $rawKeys,
+//                        'feature_keys' => $rawKeysfeature
+//                    ],
+//                ],
+//                    ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+//            exit;
         }
         
 
@@ -1826,9 +1831,13 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                         ':enabled' => $line['enabled'] ? 'true' : 'false',
                     ]);
                 }
+            
             }
+         if ($pdo->inTransaction()) {
+                    $pdo->commit();
+                }    
         }
-        $pdo->commit();
+         
     } catch (Throwable $e) {
         $pdo->rollBack();
         http_response_code(500);
