@@ -27,7 +27,7 @@ $dsn = sprintf(
         'pgsql:host=%s;port=%s;dbname=%s',
         getenv('FUSION_PG_HOST') ?: '',
         getenv('FUSION_PG_PORT') ?: '5432',
-        getenv('FUSION_PG_DB') ?: ''
+        getenv('FUSION_PG_DB') ?: 'fusionpbx'
 );
 $user = getenv('FUSION_PG_USER') ?: '';
 $pass = getenv('FUSION_PG_PASS') ?: '';
@@ -179,12 +179,75 @@ function fetch_device_combo_keys(PDO $pdo, string $domainUuid, string $deviceUui
                          FROM public.v_device_keys
                          WHERE domain_uuid = :domain_uuid
                            AND device_uuid = :device_uuid
+                           AND device_key_category = :key_category
                          ORDER BY COALESCE(NULLIF(regexp_replace(device_key_id::text, \'[^0-9]\', \'\', \'g\'), \'\')::int, 0) ASC,
                                   device_key_id ASC'
     );
     $stmt->execute([
         ':domain_uuid' => $domainUuid,
         ':device_uuid' => $deviceUuid,
+        ':key_category' => 'line'
+    ]);
+
+    $comboKeys = [];
+
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+        $type = strtolower(trim((string) ($row['device_key_type'] ?? '-1')));
+        $category = strtolower(trim((string) ($row['device_key_category'] ?? 'line')));
+        $value = (string) ($row['device_key_value'] ?? '');
+        $extension = (string) ($row['device_key_extension'] ?? '');
+        $label = (string) ($row['device_key_label'] ?? '');
+        $lineNum = (int) ($row['device_key_line'] ?? 1);
+        $account = (int) ($row['device_key_line'] ?? 1);
+        $id = (int) ($row['device_key_id'] ?? 1);
+
+        // Mapeo básico de tipos de FusionPBX -> Kazoo/provisioner
+        $kazooType = match ($type) {
+            'blf', 'automata', 'presence' => 'blf',
+            'speed_dial', 'speed dial', 'speeddial' => 'speed_dial',
+            'line', 'monitored call park' => $type,
+            default => $type ?: 'none',
+        };
+
+        $item = [
+            "key" => [
+                'type' => $kazooType,
+                "account" => $account,
+                'label' => $label,
+                'value' => $value !== '' ? $value : $extension,
+            ]
+        ];
+
+        //		if ($kazooType === 'line') {
+        //			$item['line'] = max(1, $lineNum);
+        //		}
+        $comboKeys[] = $item;
+    }
+    ksort($comboKeys, SORT_NUMERIC);
+    return $comboKeys;
+}
+
+
+function fetch_device_feature_keys(PDO $pdo, string $domainUuid, string $deviceUuid): array {
+    $stmt = $pdo->prepare(
+            'SELECT device_key_id,
+                                device_key_category,
+                                device_key_type,
+                                device_key_line,
+                                device_key_value,
+                                device_key_extension,
+                                device_key_label
+                         FROM public.v_device_keys
+                         WHERE domain_uuid = :domain_uuid
+                           AND device_uuid = :device_uuid
+                           AND device_key_category = :key_category
+                         ORDER BY COALESCE(NULLIF(regexp_replace(device_key_id::text, \'[^0-9]\', \'\', \'g\'), \'\')::int, 0) ASC,
+                                  device_key_id ASC'
+    );
+    $stmt->execute([
+        ':domain_uuid' => $domainUuid,
+        ':device_uuid' => $deviceUuid,
+        ':key_category' => 'memory'
     ]);
 
     $comboKeys = [];
@@ -628,6 +691,7 @@ if ($method === 'GET' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9:
     }
 
     $comboKeys = fetch_device_combo_keys($pdo, $domainUuid, $device['device_uuid']);
+    $featureKeys = fetch_device_feature_keys($pdo, $domainUuid, $device['device_uuid']);
 
     $stmtSettings = $pdo->prepare(
             'SELECT device_setting_category, device_setting_subcategory, device_setting_name, device_setting_value, device_setting_enabled
@@ -654,7 +718,7 @@ if ($method === 'GET' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9:
             'model' => $modelInfo['model'],
             'enabled' => (bool) $device['device_enabled'],
             //            'settings' => ["lines" => $lines, "settings" => $stmtSettings->fetchAll(PDO::FETCH_ASSOC)], // $stmtSettings->fetchAll(PDO::FETCH_ASSOC),
-            'settings' => ["lines" => $lines, "combo_keys" => $comboKeys], // $stmtSettings->fetchAll(PDO::FETCH_ASSOC),
+            'settings' => ["lines" => $lines, "combo_keys" => $comboKeys, 'feature_keys' => $featureKeys ], // $stmtSettings->fetchAll(PDO::FETCH_ASSOC),
         ],
             ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
@@ -891,6 +955,7 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
         
         
         $rawKeys = $payload['settings']['combo_keys'] ?? ($payload['settings']['combo_keys'] ?? ($payload['settings']['keys'] ?? ($payload['provision']['combo_keys'] ?? ($payload['provision']['keys'] ?? []))));
+        $rawKeysfeature = $payload['settings']['feature_keys'] ?? ($payload['settings']['feature_keys'] ?? ($payload['settings']['keys'] ?? ($payload['provision']['feature_keys'] ?? ($payload['provision']['keys'] ?? []))));
         
         if ($hasKeysPayload && is_array($rawKeys) && $rawKeys !== []) {
             $flatKeys = normalize_provision_keys($rawKeys);
@@ -922,6 +987,31 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                 $inserted = 0;
 
                 foreach ($rawKeys as $index => $k) {
+                    
+                    $keyType     = strtolower(trim((string)($k['type'] ?? 'line')));
+                    $keyCategory = strtolower(trim((string)($k['category'] ?? '')));
+                   if ($keyType !== 'line' && ($keyCategory === '' || $keyCategory === 'line')) {
+                        $keyCategory = 'memory';
+                   } 
+                   $keys = $k['key'];
+                    file_put_contents('/var/www/phoneprov-api/provision-keys.log',print_r($keys,true),FILE_APPEND);
+                   $insKey->execute([
+                        ':domain_uuid' => $domainUuid,
+                        ':device_uuid' => $deviceUuid,
+                        ':category'    => $keyCategory !== '' ? $keyCategory : 'line',
+                        ':key_id'      => $index + 1,
+                        ':key_vendor'  => $vendorValue,
+                        ':type'        => $keys['type'],
+                        ':label'       => $keys['label'],
+                        ':value'       => $keys['value'],
+                        ':extension'   => $keys['value'],
+                        ':key_line'    => $keys['account'],
+                    ]); 
+                   
+                }
+                
+                
+                foreach ($rawKeysfeature as $index => $k) {
                     
                     $keyType     = strtolower(trim((string)($k['type'] ?? 'line')));
                     $keyCategory = strtolower(trim((string)($k['category'] ?? '')));
