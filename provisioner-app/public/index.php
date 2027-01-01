@@ -25,12 +25,12 @@ if ($method === 'OPTIONS') {
 
 $dsn = sprintf(
         'pgsql:host=%s;port=%s;dbname=%s',
-        getenv('FUSION_PG_HOST') ?: 'prov-fusion.lxd',
+        getenv('FUSION_PG_HOST') ?: '',
         getenv('FUSION_PG_PORT') ?: '5432',
         getenv('FUSION_PG_DB') ?: 'fusionpbx'
 );
 $user = getenv('FUSION_PG_USER') ?: 'fusionpbx';
-$pass = getenv('FUSION_PG_PASS') ?: 'f55QjnP9RCdFxD7fHx5r8kBZ0';
+$pass = getenv('FUSION_PG_PASS') ?: '';
 
 $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 /*
@@ -91,11 +91,11 @@ function get_pg_connection(): PgSql\Connection {
         return $conn;
     }
 
-    $host     = getenv('PGHOST') ?: 'prov-fusion';
+    $host     = getenv('PGHOST') ?: 'prov-';
     $port     = getenv('PGPORT') ?: '5432';
     $dbname   = getenv('PGDATABASE') ?: 'fusionpbx';
     $user     = getenv('PGUSER') ?: 'fusionpbx';
-    $password = getenv('PGPASSWORD') ?: 'f55QjnP9RCdFxD7fHx5r8kBZ0';
+    $password = getenv('PGPASSWORD') ?: '';
     $sslmode  = getenv('PGSSLMODE') ?: 'prefer';
 
     // Escapa valores por si contienen espacios o caracteres especiales
