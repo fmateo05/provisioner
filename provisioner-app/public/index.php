@@ -84,6 +84,309 @@ $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
   }
  */
 
+
+function get_vendor_key_type_maps_pdo(PDO $pdo, string $vendorUuid): array {
+    static $cache = [];
+
+    if (isset($cache[$vendorUuid])) {
+        return $cache[$vendorUuid];
+    }
+
+    $sql = 'SELECT LOWER(TRIM(type)) AS type, TRIM(value) AS value
+            FROM public.v_device_vendor_functions
+            WHERE device_vendor_uuid = :vendor_uuid';
+
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute([':vendor_uuid' => $vendorUuid]);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $byType = [];
+    foreach ($rows as $row) {
+        $t = strtolower(trim((string)($row['type'] ?? '')));
+        $v = trim((string)($row['value'] ?? ''));
+        if ($t !== '' && $v !== '') {
+            $byType[$t] = $v;
+        }
+    }
+
+    $none       = $byType['none'] ?? '';
+    $callPark   = $byType['monitored_call_park'] ?? ($byType['call_park'] ?? $none);
+    $presence   = $byType['blf'] ?? $none;
+    $speedDial  = $byType['speed_dial'] ?? ($byType['speed_dial'] ?? $none);
+    $line       = $byType['line'] ?? $none;
+    $transfer   = $byType['transfer'] ?? $none;
+    $callReturn = $byType['call_return'] ?? $none;
+
+    $kazooToFusion = [
+        'none'             => $none,
+        ''                 => $none,
+        'personal parking' => $callPark,
+        'parking'          => $callPark,
+        'call_park'        => $callPark,
+        'presence'         => $presence,
+        'blf'              => $presence,
+        'speed_dial'       => $speedDial,
+        'speed dial'       => $speedDial,
+        'line'             => $line,
+        'transfer'         => $transfer,
+        'call_return'      => $callReturn,
+    ];
+
+    $fusionToKazoo = [];
+    foreach ($kazooToFusion as $kazooType => $fusionVal) {
+        if ($kazooType === '' || $fusionVal === '') {
+            continue;
+        }
+        $k = strtolower($fusionVal);
+        if (!isset($fusionToKazoo[$k])) {
+            $fusionToKazoo[$k] = match ($kazooType) {
+                'personal parking', 'parking', 'call_park' => 'monitored_call_park',
+                'presence'                                 => 'blf',
+                'speed dial'                               => 'speed_dial',
+                default                                    => $kazooType,
+            };
+        }
+    }
+
+    return $cache[$vendorUuid] = [
+        'kazoo_to_fusion' => $kazooToFusion,
+        'fusion_to_kazoo' => $fusionToKazoo,
+        'raw_by_type'     => $byType,
+    ];
+}
+
+function map_fusion_key_type_to_kazoo_pdo(
+	?string $rawType,
+	?string $rawCategory,
+	array $fusionToKazoo = []
+): string {
+	$t = strtolower(trim((string)($rawType ?? '')));
+	$c = strtolower(trim((string)($rawCategory ?? '')));
+
+	if ($t !== '' && isset($fusionToKazoo[$t])) {
+		return $fusionToKazoo[$t];
+	}
+	if ($c !== '' && isset($fusionToKazoo[$c])) {
+		return $fusionToKazoo[$c];
+	}
+
+	return match ($t !== '' ? $t : $c) {
+		'blf', 'presence', 'automata' => 'blf',
+		'speed_dial', 'speeddial'     => 'speed_dial',
+		'park', 'call_park'           => 'park',
+		'line'                        => 'line',
+		'transfer'                    => 'transfer',
+		'call_return'                 => 'call_return',
+		default                       => ($c !== '' ? $c : 'line'),
+	};
+}
+
+/**
+ * Consulta las funciones del vendor en PostgreSQL y devuelve un mapa
+ * [valor_en_bd_en_minusculas => type_en_letra] (ej. "15" => "line", "16" => "speed_dial").
+ */
+function load_vendor_key_type_map_pdo(PDO $pdo, ?string $vendorUuid, ?string $vendorName = null): array {
+	static $cache = [];
+
+	$cacheKey = strtolower(trim((string)($vendorUuid ?: $vendorName ?: '')));
+	if ($cacheKey === '') {
+		return [];
+	}
+
+	if (isset($cache[$cacheKey])) {
+		return $cache[$cacheKey];
+	}
+
+	$rows = [];
+
+	if ($vendorUuid !== null && trim($vendorUuid) !== '') {
+		$stmt = $pdo->prepare(
+			'SELECT LOWER(TRIM(type)) AS type, LOWER(TRIM(value)) AS value
+			 FROM public.v_device_vendor_functions
+			 WHERE device_vendor_uuid = :vendor_uuid'
+		);
+		$stmt->execute([':vendor_uuid' => trim($vendorUuid)]);
+		$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+	} elseif ($vendorName !== null && trim($vendorName) !== '') {
+		$stmt = $pdo->prepare(
+			'SELECT LOWER(TRIM(f.type)) AS type, LOWER(TRIM(f.value)) AS value
+			 FROM public.v_device_vendor_functions f
+			 INNER JOIN public.v_device_vendors v
+			         ON v.device_vendor_uuid = f.device_vendor_uuid
+			 WHERE LOWER(TRIM(v.name)) = :vendor_name'
+		);
+		$stmt->execute([':vendor_name' => strtolower(trim($vendorName))]);
+		$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+	}
+
+	$map = [];
+	foreach ($rows as $row) {
+		$rawType  = (string)($row['type'] ?? '');
+		$rawValue = (string)($row['value'] ?? '');
+		if ($rawType === '' || $rawValue === '') {
+			continue;
+		}
+
+		// Normaliza el nombre de función a clave/texto consistente para combo_keys
+		$labelType = match (preg_replace('/\s+/', '_', $rawType) ?? $rawType) {
+			'monitored_call_park', 'call_park', 'parking', 'personal_parking' => 'call_park',
+                        'monitored_call_park', 'call_park', 'parking', 'personal_parking' => 'monitored_call_park',
+			'speed_dial', 'speeddial'                                         => 'speed_dial',
+			'presence', 'automata'                                            => 'blf',
+			default                                                           => preg_replace('/\s+/', '_', $rawType) ?? $rawType,
+		};
+
+		// Mapea tanto el código/valor de BD (ej. "16") como el propio type si ya viene en texto
+		$map[$rawValue] = $labelType;
+		$map[$rawType]  = $labelType;
+	}
+
+	return $cache[$cacheKey] = $map;
+}
+
+function resolve_vendor_key_function_value_pdo(
+	PDO $pdo,
+	string $keyType,
+	?string $vendorUuid = null,
+	?string $vendorName = null,
+	?string $fallback = null
+): string {
+	static $cache = [];
+
+	$normalized = strtolower(trim($keyType));
+	$normalized = preg_replace('/[\s\-]+/', '_', $normalized) ?? $normalized;
+
+	if ($normalized === '') {
+		return $fallback ?? '';
+	}
+
+	// Si ya viene un código numérico explícito, respétalo
+	if (ctype_digit($normalized)) {
+		return $normalized;
+	}
+
+	$vendorKey = strtolower(trim((string)($vendorUuid ?: $vendorName ?: 'default')));
+	$cacheKey  = $vendorKey . '|' . $normalized;
+
+	if (array_key_exists($cacheKey, $cache)) {
+		return $cache[$cacheKey];
+	}
+
+	// Candidatos de nombres en v_device_vendor_functions (incluye alias)
+	$aliases = match ($normalized) {
+		'park', 'call_park', 'monitored_call_park' => ['call_park', 'park', 'monitored_call_park', 'call park'],
+		'speed_dial', 'speeddial'                => ['speed_dial', 'speeddial', 'speed dial'],
+		'blf', 'presence', 'automata'            => ['blf', 'presence', 'automata'],
+		'line'                                   => ['line'],
+		default                                  => [$normalized, str_replace('_', ' ', $normalized)],
+	};
+
+	$rows = [];
+	if ($vendorUuid !== null && trim($vendorUuid) !== '') {
+		$stmt = $pdo->prepare(
+			'SELECT LOWER(TRIM(type)) AS type, TRIM(value) AS value
+			 FROM public.v_device_vendor_functions
+			 WHERE device_vendor_uuid = :vendor_uuid'
+		);
+		$stmt->execute([':vendor_uuid' => trim($vendorUuid)]);
+		$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+	} elseif ($vendorName !== null && trim($vendorName) !== '') {
+		$stmt = $pdo->prepare(
+			'SELECT LOWER(TRIM(f.type)) AS type, TRIM(f.value) AS value
+			 FROM public.v_device_vendor_functions f
+			 INNER JOIN public.v_device_vendors v
+			         ON v.device_vendor_uuid = f.device_vendor_uuid
+			 WHERE LOWER(TRIM(v.name)) = :vendor_name'
+		);
+		$stmt->execute([':vendor_name' => strtolower(trim($vendorName))]);
+		$rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+	}
+
+	$byType = [];
+	foreach ($rows as $row) {
+		$t = (string)($row['type'] ?? '');
+		$v = trim((string)($row['value'] ?? ''));
+		if ($t !== '' && $v !== '' && !isset($byType[$t])) {
+			$byType[$t] = $v;
+		}
+	}
+
+	foreach ($aliases as $candidate) {
+		$c = strtolower(trim($candidate));
+		if (isset($byType[$c])) {
+			return $cache[$cacheKey] = $byType[$c];
+		}
+	}
+
+	return $cache[$cacheKey] = ($fallback ?? $normalized);
+}
+
+/**
+ * Resuelve el type en letra para una fila de v_device_keys usando el mapa del vendor.
+ */
+function resolve_combo_key_type_label(
+	PDO $pdo,
+	array $row,
+	?string $vendorUuid = null,
+	?string $vendorName = null
+): string {
+	$map = load_vendor_key_type_map_pdo($pdo, $vendorUuid, $vendorName);
+
+	$candidates = [
+		strtolower(trim((string)($row['device_key_type'] ?? ''))),
+		strtolower(trim((string)($row['device_key_category'] ?? ''))),
+	];
+
+	foreach ($candidates as $candidate) {
+		if ($candidate === '') {
+			continue;
+		}
+		if (isset($map[$candidate])) {
+			return $map[$candidate];
+		}
+		if (!ctype_digit($candidate)) {
+			return preg_replace('/\s+/', '_', $candidate) ?? $candidate;
+		}
+	}
+
+	return 'none';
+}
+
+function resolve_vendor_uuid_pdo(PDO $pdo, ?string $vendorName, array $deviceRow = []): ?string {
+    static $cache = [];
+
+    // 1. Si el SELECT de v_devices ya trajo una columna UUID, úsala directo
+    foreach (['device_vendor_uuid', 'vendor_uuid'] as $col) {
+        if (!empty($deviceRow[$col]) && is_string($deviceRow[$col])) {
+            return trim($deviceRow[$col]);
+        }
+    }
+
+    $name = strtolower(trim((string)($vendorName ?? '')));
+    if ($name === '') {
+        return null;
+    }
+
+    if (array_key_exists($name, $cache)) {
+        return $cache[$name];
+    }
+
+    // 2. Buscar en public.v_device_vendors (ajusta el nombre de columna si en tu BD es 'vendor')
+    $stmt = $pdo->prepare(
+        'SELECT device_vendor_uuid
+         FROM public.v_device_vendors
+         WHERE LOWER(TRIM(name)) = :name
+            OR LOWER(TRIM(device_vendor_uuid::text)) = :name
+         LIMIT 1'
+    );
+    $stmt->execute([':name' => $name]);
+    $uuid = $stmt->fetchColumn();
+
+    return $cache[$name] = ($uuid !== false && $uuid !== null && $uuid !== '')
+        ? (string)$uuid
+        : null;
+}
+
 function normalize_provision_keys(array $rawKeys): array {
     $flat = [];
 
@@ -95,9 +398,12 @@ function normalize_provision_keys(array $rawKeys): array {
         'speed_dial' => 'speed_dial',
         'speeddial' => 'speed_dial',
         'speed dial' => 'speed_dial',
+        '' => 'none',
+        'none' => 'none',
         'line' => 'line',
-        'parking' => 'monitored call park',
-        'monitored call park' => 'monitored call park',
+        'parking' => 'monitored_call_park',
+        'monitored call park' => 'monitored_call_park',
+        'monitored_call_park' => 'monitored_call_park',
         'dtmf' => 'dtmf',
     ];
 
@@ -167,7 +473,221 @@ function normalize_provision_keys(array $rawKeys): array {
     return $flat;
 }
 
-function fetch_device_combo_keys(PDO $pdo, string $domainUuid, string $deviceUuid): array {
+function fetch_device_combo_keys(
+	PDO $pdo,
+	string $domainUuid,
+	string $deviceUuid,
+	?string $vendorUuid = null
+): array {
+	// 1. Mapa de líneas para completar teclas tipo "line" si label/value están vacíos
+	$stmtLines = $pdo->prepare(
+		'SELECT line_number, display_name, user_id, server_address
+		 FROM public.v_device_lines
+		 WHERE domain_uuid = :domain_uuid
+		   AND device_uuid = :device_uuid'
+	);
+	$stmtLines->execute([
+		':domain_uuid' => $domainUuid,
+		':device_uuid' => $deviceUuid,
+	]);
+
+	$linesByNum = [];
+	foreach ($stmtLines->fetchAll(PDO::FETCH_ASSOC) as $l) {
+		$num = (int)($l['line_number'] ?? 0);
+		if ($num > 0) {
+			$linesByNum[$num] = $l;
+		}
+	}
+
+	// 2. Mapa inverso de funciones del vendor (una sola vez por request/vendor)
+	$fusionToKazoo = [];
+	if ($vendorUuid !== null && $vendorUuid !== '') {
+		$maps          = get_vendor_key_type_maps_pdo($pdo, $vendorUuid);
+		$fusionToKazoo = $maps['fusion_to_kazoo'] ?? [];
+	}
+
+	// 3. Teclas del dispositivo
+	$stmt = $pdo->prepare(
+		'SELECT device_key_id,
+		        device_key_category,
+		        device_key_type,
+		        device_key_line,
+		        device_key_value,
+		        device_key_extension,
+		        device_key_label
+		 FROM public.v_device_keys
+		 WHERE domain_uuid = :domain_uuid
+		   AND device_uuid = :device_uuid
+                   AND device_key_category = :key_category
+		 ORDER BY COALESCE(NULLIF(regexp_replace(device_key_id::text, \'[^0-9]\', \'\', \'g\'), \'\')::int, 0) ASC,
+		          device_key_id ASC'
+	);
+	$stmt->execute([
+		':domain_uuid' => $domainUuid,
+		':device_uuid' => $deviceUuid,
+                ':key_category' => 'line'
+	]);
+
+	$comboKeys = [];
+        
+        load_vendor_key_type_map_pdo($pdo, $vendorUuid, $vendorName);
+
+	foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+		$lineNum  = max(1, (int)($row['device_key_line'] ?? 1));
+		$lineInfo = $linesByNum[$lineNum] ?? null;
+                $keyType = resolve_combo_key_type_label($pdo, $row, $vendorUuid, $vendorName);
+                
+		$label = trim((string)($row['device_key_label'] ?? ''));
+		$value = trim((string)($row['device_key_value'] ?? ''));
+		$ext   = trim((string)($row['device_key_extension'] ?? ''));
+                $account = trim((string)($row['device_key_line'] ?? ''));
+
+		$kazooType = map_fusion_key_type_to_kazoo_pdo(
+			$row['device_key_type'] ?? null,
+			$row['device_key_category'] ?? null,
+			$fusionToKazoo
+		);
+              
+//		if ($kazooType === 'line' && $lineInfo !== null) {
+//			$lineUser = trim((string)($lineInfo['user_id'] ?? ''));
+//			$lineName = trim((string)($lineInfo['display_name'] ?? ''));
+//
+//			if ($value === '') {
+//				$value = $ext !== '' ? $ext : $lineUser;
+//			}
+//			if ($label === '') {
+//				$label = $lineName !== '' ? $lineName : ($lineUser !== '' ? "Line {$lineNum} ({$lineUser})" : "Line {$lineNum}");
+//			}
+//		} elseif ($value === '' && $ext !== '') {
+//			$value = $ext;
+//		}
+
+		$item = [ "key" => [
+			'type'  => $keyType, // ($kazooType)
+			'label' => $label,
+			'value' => $value,
+                        'account' => $account
+                    ]
+		];
+
+		if ($kazooType === 'line') {
+			$item['key']['account'] = $lineNum;
+		}
+
+		$comboKeys[] = $item;
+	}
+
+	return $comboKeys;
+}
+
+function fetch_device_feature_keys(
+	PDO $pdo,
+	string $domainUuid,
+	string $deviceUuid,
+	?string $vendorUuid = null
+): array {
+	// 1. Mapa de líneas para completar teclas tipo "line" si label/value están vacíos
+	$stmtLines = $pdo->prepare(
+		'SELECT line_number, display_name, user_id, server_address
+		 FROM public.v_device_lines
+		 WHERE domain_uuid = :domain_uuid
+		   AND device_uuid = :device_uuid'
+	);
+	$stmtLines->execute([
+		':domain_uuid' => $domainUuid,
+		':device_uuid' => $deviceUuid,
+	]);
+
+	$linesByNum = [];
+	foreach ($stmtLines->fetchAll(PDO::FETCH_ASSOC) as $l) {
+		$num = (int)($l['line_number'] ?? 0);
+		if ($num > 0) {
+			$linesByNum[$num] = $l;
+		}
+	}
+
+	// 2. Mapa inverso de funciones del vendor (una sola vez por request/vendor)
+	$fusionToKazoo = [];
+	if ($vendorUuid !== null && $vendorUuid !== '') {
+		$maps          = get_vendor_key_type_maps_pdo($pdo, $vendorUuid);
+		$fusionToKazoo = $maps['fusion_to_kazoo'] ?? [];
+	}
+
+	// 3. Teclas del dispositivo
+	$stmt = $pdo->prepare(
+		'SELECT device_key_id,
+		        device_key_category,
+		        device_key_type,
+		        device_key_line,
+		        device_key_value,
+		        device_key_extension,
+		        device_key_label
+		 FROM public.v_device_keys
+		 WHERE domain_uuid = :domain_uuid
+		   AND device_uuid = :device_uuid
+                   AND device_key_category = :key_category
+		 ORDER BY COALESCE(NULLIF(regexp_replace(device_key_id::text, \'[^0-9]\', \'\', \'g\'), \'\')::int, 0) ASC,
+		          device_key_id ASC'
+	);
+	$stmt->execute([
+		':domain_uuid' => $domainUuid,
+		':device_uuid' => $deviceUuid,
+                ':key_category' => 'memory'
+	]);
+
+	$featureKeys = [];
+        
+        load_vendor_key_type_map_pdo($pdo, $vendorUuid, $vendorName);
+
+	foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+		$lineNum  = max(1, (int)($row['device_key_line'] ?? 1));
+		$lineInfo = $linesByNum[$lineNum] ?? null;
+                $keyType = resolve_combo_key_type_label($pdo, $row, $vendorUuid, $vendorName);
+                
+		$label = trim((string)($row['device_key_label'] ?? ''));
+		$value = trim((string)($row['device_key_value'] ?? ''));
+		$ext   = trim((string)($row['device_key_extension'] ?? ''));
+                $account = trim((string)($row['device_key_line'] ?? ''));
+
+//		$kazooType = map_fusion_key_type_to_kazoo_pdo(
+//			$row['device_key_type'] ?? null,
+//			$row['device_key_category'] ?? null,
+//			$fusionToKazoo
+//		);
+               
+//		if ($kazooType === 'line' && $lineInfo !== null) {
+//			$lineUser = trim((string)($lineInfo['user_id'] ?? ''));
+//			$lineName = trim((string)($lineInfo['display_name'] ?? ''));
+//
+//			if ($value === '') {
+//				$value = $ext !== '' ? $ext : $lineUser;
+//			}
+//			if ($label === '') {
+//				$label = $lineName !== '' ? $lineName : ($lineUser !== '' ? "Line {$lineNum} ({$lineUser})" : "Line {$lineNum}");
+//			}
+//		} elseif ($value === '' && $ext !== '') {
+//			$value = $ext;
+//		}
+
+		$item = [ "key" => [
+			'type'  => $keyType, // ($kazooType)
+			'label' => $label,
+			'value' => $value,
+                        'account' => $account
+                    ]
+		];
+
+		if ($kazooType === 'line') {
+			$item['key']['account'] = $lineNum;
+		}
+
+		$featureKeys[] = $item;
+	}
+
+	return $featureKeys;
+}
+
+function fetch_device_combo_keys_old(PDO $pdo, string $domainUuid, string $deviceUuid): array {
     $stmt = $pdo->prepare(
             'SELECT device_key_id,
                                 device_key_category,
@@ -228,7 +748,7 @@ function fetch_device_combo_keys(PDO $pdo, string $domainUuid, string $deviceUui
 }
 
 
-function fetch_device_feature_keys(PDO $pdo, string $domainUuid, string $deviceUuid): array {
+function fetch_device_feature_keys_old(PDO $pdo, string $domainUuid, string $deviceUuid): array {
     $stmt = $pdo->prepare(
             'SELECT device_key_id,
                                 device_key_category,
@@ -250,11 +770,11 @@ function fetch_device_feature_keys(PDO $pdo, string $domainUuid, string $deviceU
         ':key_category' => 'memory'
     ]);
 
-    $comboKeys = [];
+    $featureKeys = [];
 
     foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
         $type = strtolower(trim((string) ($row['device_key_type'] ?? '-1')));
-        $category = strtolower(trim((string) ($row['device_key_category'] ?? 'line')));
+        $category = strtolower(trim((string) ($row['device_key_category'] ?? 'memory')));
         $value = (string) ($row['device_key_value'] ?? '');
         $extension = (string) ($row['device_key_extension'] ?? '');
         $label = (string) ($row['device_key_label'] ?? '');
@@ -282,10 +802,10 @@ function fetch_device_feature_keys(PDO $pdo, string $domainUuid, string $deviceU
         //		if ($kazooType === 'line') {
         //			$item['line'] = max(1, $lineNum);
         //		}
-        $comboKeys[] = $item;
+        $featureKeys[] = $item;
     }
-    ksort($comboKeys, SORT_NUMERIC);
-    return $comboKeys;
+    ksort($featureKeys, SORT_NUMERIC);
+    return $featureKeys;
 }
 
 function fetch_device_lines_for_ui(PDO $pdo, string $domainUuid, string $deviceUuid): array {
@@ -689,9 +1209,13 @@ if ($method === 'GET' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9:
         echo json_encode(['status' => 'error', 'message' => 'Device not found']);
         exit;
     }
+     $modelInfo = resolve_device_model_from_db($device['device_vendor'], $device['device_model'], $device['device_template']);
+   // $vendorName = $brand !== '' ? $brand : ($device['device_vendor'] ?? null);
+    $vendorName = $device['device_vendor'] ?? null ;
+    $vendorUuid = resolve_vendor_uuid_pdo($pdo, $vendorName, $device);
 
-    $comboKeys = fetch_device_combo_keys($pdo, $domainUuid, $device['device_uuid']);
-    $featureKeys = fetch_device_feature_keys($pdo, $domainUuid, $device['device_uuid']);
+    $comboKeys = fetch_device_combo_keys($pdo, $domainUuid, $device['device_uuid'],$vendorUuid);
+    $featureKeys = fetch_device_feature_keys($pdo, $domainUuid, $device['device_uuid'],$vendorUuid);
 
     $stmtSettings = $pdo->prepare(
             'SELECT device_setting_category, device_setting_subcategory, device_setting_name, device_setting_value, device_setting_enabled
@@ -702,7 +1226,7 @@ if ($method === 'GET' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9:
     $stmtSettings->execute([':device_uuid' => $device['device_uuid']]);
 
     //    $modelInfo = resolve_device_model_info($device);
-    $modelInfo = resolve_device_model_from_db($device['device_vendor'], $device['device_model'], $device['device_template']);
+   
 
     $lines = fetch_device_lines_for_ui($pdo, $domainUuid, $device['device_uuid']);
     //       $lines = normalize_device_lines_payload($rawLines);
@@ -988,11 +1512,21 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
 
                 foreach ($rawKeys as $index => $k) {
                     
-                    $keyType     = strtolower(trim((string)($k['type'] ?? 'line')));
-                    $keyCategory = strtolower(trim((string)($k['category'] ?? '')));
-                   if ($keyType !== 'line' && ($keyCategory === '' || $keyCategory === 'line')) {
-                        $keyCategory = 'memory';
-                   } 
+                    $incomingType = strtolower(trim((string)($k['type'] ?? '')));
+
+               	$fusionKeyValue = resolve_vendor_key_function_value_pdo(
+                            $pdo,
+                            $incomingType,
+                            $vendorUuid,
+                            $vendorValue,
+                            $incomingType 
+                    );
+
+                    $keyType     = strtolower(trim((string)($k['type'] ?? 'none')));
+                  //  $keyCategory = strtolower(trim((string)($k['category'] ?? '')));
+//                   if ($keyType !== 'line' && ($keyCategory === '' || $keyCategory === 'line')) {
+//                        $keyCategory = 'line';
+//                   } 
                    $keys = $k['key'];
                     file_put_contents('/var/www/phoneprov-api/provision-keys.log',print_r($keys,true),FILE_APPEND);
                    $insKey->execute([
@@ -1001,7 +1535,7 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                         ':category'    => $keyCategory !== '' ? $keyCategory : 'line',
                         ':key_id'      => $index + 1,
                         ':key_vendor'  => $vendorValue,
-                        ':type'        => $keys['type'],
+                        ':type'        => $fusionKeyValue,
                         ':label'       => $keys['label'],
                         ':value'       => $keys['value'],
                         ':extension'   => $keys['value'],
@@ -1009,24 +1543,38 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                     ]); 
                    
                 }
-                
+                if ($pdo->inTransaction()) {
+                    $pdo->commit();
+                }
                 
                 foreach ($rawKeysfeature as $index => $k) {
                     
-                    $keyType     = strtolower(trim((string)($k['type'] ?? 'line')));
+                    $incomingType = strtolower(trim((string)($k['type'] ?? '')));
+
+               	$fusionKeyValue = resolve_vendor_key_function_value_pdo(
+                            $pdo,
+                            $incomingType,
+                            $vendorUuid,
+                            $vendorValue,
+                            $incomingType //!== '' ? $incomingType : 'line'
+                    );
+                    
+                    //$keyType     = strtolower(trim((string)($k['type'] ?? 'none')));
+                
                     $keyCategory = strtolower(trim((string)($k['category'] ?? '')));
-                   if ($keyType !== 'line' && ($keyCategory === '' || $keyCategory === 'line')) {
-                        $keyCategory = 'memory';
-                   } 
+//                   if ($keyType !== 'line' && ($keyCategory === '' || $keyCategory === 'memory')) {
+//                        $keyCategory = 'memory';
+//                   } 
                    $keys = $k['key'];
-                    file_put_contents('/var/www/phoneprov-api/provision-keys.log',print_r($keys,true),FILE_APPEND);
+                   
+                    
                    $insKey->execute([
                         ':domain_uuid' => $domainUuid,
                         ':device_uuid' => $deviceUuid,
-                        ':category'    => $keyCategory !== '' ? $keyCategory : 'line',
+                        ':category'    => $keyCategory, //!== '' ? $keyCategory : 'memory',
                         ':key_id'      => $index + 1,
                         ':key_vendor'  => $vendorValue,
-                        ':type'        => $keys['type'],
+                        ':type'        => $fusionKeyValue,
                         ':label'       => $keys['label'],
                         ':value'       => $keys['value'],
                         ':extension'   => $keys['value'],
@@ -1057,7 +1605,8 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                     'enabled' => $enabled,
                     'settings' => [
                         'lines' => $lines,
-                        'combo_keys' => $comboKeys,
+                        'combo_keys' => $rawKeys,
+                        'feature_keys' => $rawKeysfeature
                     ],
                 ],
                     ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -1166,6 +1715,8 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
     http_response_code(200);
     $modelInfo = resolve_device_model_from_db($device['device_vendor'], $device['device_model'], $device['device_template']);
     $comboKeys = fetch_device_combo_keys($pdo, $domainUuid, $device['device_uuid']); //
+    $featureKeys = fetch_device_feature_keys($pdo, $domainUuid, $device['device_uuid']); //
+
     echo json_encode([
         'status' => 'success',
         //           'generated' => $generated,
@@ -1175,7 +1726,7 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
             'family' => $modelInfo['family'],
             'model' => $modelInfo['model'],
             'enabled' => $enabled,
-            'settings' => ['lines' => $lines, "combo_keys" => $comboKeys],
+            'settings' => ['lines' => $lines, "combo_keys" => $comboKeys, "feature_keys" => $featureKeys],
         ],
             ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
