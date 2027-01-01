@@ -29,7 +29,7 @@ $dsn = sprintf(
         getenv('FUSION_PG_PORT') ?: '5432',
         getenv('FUSION_PG_DB') ?: 'fusionpbx'
 );
-$user = getenv('FUSION_PG_USER') ?: '';
+$user = getenv('FUSION_PG_USER') ?: 'fusionpbx';
 $pass = getenv('FUSION_PG_PASS') ?: '';
 
 $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -83,6 +83,123 @@ $pdo = new PDO($dsn, $user, $pass, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
   echo json_encode(['status' => 'error', 'message' => 'Database error']);
   }
  */
+
+function get_pg_connection(): PgSql\Connection {
+    static $conn = null;
+
+    if ($conn !== null) {
+        return $conn;
+    }
+
+    $host     = getenv('PGHOST') ?: '';
+    $port     = getenv('PGPORT') ?: '5432';
+    $dbname   = getenv('PGDATABASE') ?: 'fusionpbx';
+    $user     = getenv('PGUSER') ?: 'fusionpbx';
+    $password = getenv('PGPASSWORD') ?: '';
+    $sslmode  = getenv('PGSSLMODE') ?: 'prefer';
+
+    // Escapa valores por si contienen espacios o caracteres especiales
+    $parts = [
+        'host='     . pg_escape_string($host),
+        'port='     . (int)$port,
+        'dbname='   . pg_escape_string($dbname),
+        'user='     . pg_escape_string($user),
+        'password=' . pg_escape_string($password),
+        'sslmode='  . pg_escape_string($sslmode),
+        "options='-c search_path=public -c client_encoding=UTF8'",
+    ];
+
+    $conn = pg_connect(implode(' ', $parts));
+    if ($conn === false) {
+        throw new RuntimeException('No se pudo conectar a PostgreSQL con pg_connect().');
+    }
+
+    return $conn;
+}
+
+function safe_sql_exec($conn, $sql, $params = []) {
+
+    $random_suffix = bin2hex(random_bytes(8));
+
+    static $prepared_sentences = [];
+
+    // Generamos un nombre único para la sentencia preparada basado en el contenido del query
+    $query_name = "q_" . $random_suffix;;
+
+    // Verificamos si ya se preparó previamente en esta ejecución para evitar errores de duplicidad
+    if (!@pg_prepare($conn, $query_name, $sql)) {
+        // Si ya existe o falla la preparación básica, intentamos ejecutar directamente o capturar el error
+        $prepared = @pg_prepare($conn, $query_name, $sql);
+        if (!$prepared) {
+            // Si falla la preparación (y no es porque ya existía), registramos el error
+           
+            return false;
+        }
+        $sentencias_preparadas[$query_name] = true;
+    }
+
+    $result = pg_execute($conn, $query_name, $params);
+
+    if (!$result) {
+       // file_put_contents("/var/www/html/webhook-data.log", "Error in Query: " . pg_last_error($conn) . " | SQL: " . $sql . "\n", FILE_APPEND);
+        return false;
+    }
+
+    return $result;
+}
+
+
+function get_vendor_key_type_pgsql($conn_pg, string $vendor_uuid, ?string $key_type): string {
+    static $cache = [];
+
+    if (!isset($cache[$vendor_uuid])) {
+        $sel_query = 'SELECT value FROM public.v_device_vendor_functions WHERE device_vendor_uuid = $1 AND type = $2;';
+
+        $fetch_val = static function (string $type) use ($conn_pg, $vendor_uuid, $sel_query): string {
+            $res = safe_sql_exec($conn_pg, $sel_query, [$vendor_uuid, $type]);
+            if ($res === false) {
+                return '';
+            }
+            $row = pg_fetch_assoc($res);
+            pg_free_result($res);
+
+            return isset($row['value']) ? trim((string)$row['value']) : '';
+        };
+
+        $none       = $fetch_val('none');
+        $call_park  = $fetch_val('monitored_call_park');
+        $presence   = $fetch_val('blf');
+        $speed_dial = $fetch_val('speed_dial');
+        $line       = $fetch_val('line');
+        $transfer   = $fetch_val('transfer');
+        $call_return = $fetch_val('call_return');
+
+        $cache[$vendor_uuid] = [
+            'none'             => $none,
+            'personal_parking' => $call_park !== '' ? $call_park : $none,
+            'call_park' => $call_park !== '' ? $call_park : $none,
+            'parking'          => $call_park !== '' ? $call_park : $none,
+            'presence'         => $presence !== '' ? $presence : $none,
+            'blf'              => $presence !== '' ? $presence : $none,
+            'speed_dial'       => $speed_dial !== '' ? $speed_dial : $none,
+            'speed dial'       => $speed_dial !== '' ? $speed_dial : $none,
+            'line'             => $line !== '' ? $line : $none,
+            'transfer'         => $transfer !== '' ? $transfer : $none,
+            'call_return'      => $call_return !== '' ? $call_return : $none,
+            ''                 => $none,
+        ];
+    }
+
+    $map = $cache[$vendor_uuid];
+    $normalized = $key_type === null ? '' : strtolower(trim($key_type));
+
+    if (array_key_exists($normalized, $map) && $map[$normalized] !== '') {
+        return $map[$normalized];
+    }
+
+    // Si llega un tipo no contemplado en el mapa, conserva el original o el fallback de "none"
+    return $normalized !== '' ? $normalized : ($map['none'] ?? '');
+}
 
 
 function get_vendor_key_type_maps_pdo(PDO $pdo, string $vendorUuid): array {
@@ -1506,7 +1623,8 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                  :extension, :key_line
              )'
                 );
-
+                 $vendorName = $device['device_vendor'] ?? null ;
+                $vendorUuid = resolve_vendor_uuid_pdo($pdo, $vendorName, $device);    
                 $vendorValue = $brand !== '' ? $brand : (string) ($device['device_vendor'] ?? '');
                 $inserted = 0;
 
@@ -1519,23 +1637,29 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                             $incomingType,
                             $vendorUuid,
                             $vendorValue,
-                            $incomingType 
+                            $incomingType //!== '' ? $incomingType : 'line'
                     );
-
+                    $conn_pg = get_pg_connection();
+                    
+                    
                     $keyType     = strtolower(trim((string)($k['type'] ?? 'none')));
-                  //  $keyCategory = strtolower(trim((string)($k['category'] ?? '')));
-//                   if ($keyType !== 'line' && ($keyCategory === '' || $keyCategory === 'line')) {
-//                        $keyCategory = 'line';
+                    $keyValue = get_vendor_key_type_pgsql($conn_pg,$vendorUuid,$keyType);
+                    $fusion_key_type = get_vendor_key_type_pgsql($conn_pg, $vendorUuid, $k['key']['type'] ?? null);
+                    
+                    $keyCategory = strtolower(trim((string)($k['category'] ?? '')));
+//                   if ($keyType !== 'line' && ($keyCategory === '' || $keyCategory === 'memory')) {
+//                        $keyCategory = 'memory';
 //                   } 
                    $keys = $k['key'];
-                    file_put_contents('/var/www/phoneprov-api/provision-keys.log',print_r($keys,true),FILE_APPEND);
+                   
+                //    file_put_contents('/var/www/phoneprov-api/provision-keys.log',$keyValue);
                    $insKey->execute([
                         ':domain_uuid' => $domainUuid,
                         ':device_uuid' => $deviceUuid,
-                        ':category'    => $keyCategory !== '' ? $keyCategory : 'line',
+                        ':category'    => 'line', //!== '' ? $keyCategory : 'memory',
                         ':key_id'      => $index + 1,
                         ':key_vendor'  => $vendorValue,
-                        ':type'        => $fusionKeyValue,
+                        ':type'        => $fusion_key_type,
                         ':label'       => $keys['label'],
                         ':value'       => $keys['value'],
                         ':extension'   => $keys['value'],
@@ -1543,6 +1667,7 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                     ]); 
                    
                 }
+                
                 if ($pdo->inTransaction()) {
                     $pdo->commit();
                 }
@@ -1558,23 +1683,27 @@ if ($method === 'POST' && preg_match('#^/api/devices/([a-f0-9-]{32,36})/([a-f0-9
                             $vendorValue,
                             $incomingType //!== '' ? $incomingType : 'line'
                     );
+                    $conn_pg = get_pg_connection();
                     
-                    //$keyType     = strtolower(trim((string)($k['type'] ?? 'none')));
-                
+                    
+                    $keyType     = strtolower(trim((string)($k['type'] ?? 'none')));
+                    $fusion_key_type = get_vendor_key_type_pgsql($conn_pg, $vendorUuid, $k['key']['type'] ?? null);
+                    $keyValue = get_vendor_key_type_pgsql($conn_pg,$vendorUuid,$keyType);
+                    
                     $keyCategory = strtolower(trim((string)($k['category'] ?? '')));
 //                   if ($keyType !== 'line' && ($keyCategory === '' || $keyCategory === 'memory')) {
 //                        $keyCategory = 'memory';
 //                   } 
                    $keys = $k['key'];
                    
-                    
+                //    file_put_contents('/var/www/phoneprov-api/provision-keys.log',$keyValue);
                    $insKey->execute([
                         ':domain_uuid' => $domainUuid,
                         ':device_uuid' => $deviceUuid,
-                        ':category'    => $keyCategory, //!== '' ? $keyCategory : 'memory',
+                        ':category'    => 'memory', //!== '' ? $keyCategory : 'memory',
                         ':key_id'      => $index + 1,
                         ':key_vendor'  => $vendorValue,
-                        ':type'        => $fusionKeyValue,
+                        ':type'        => $fusion_key_type,
                         ':label'       => $keys['label'],
                         ':value'       => $keys['value'],
                         ':extension'   => $keys['value'],
